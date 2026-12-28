@@ -267,6 +267,10 @@ private fun GalleryApp() {
                 tab == 0 || albumPath != null || special != SpecialAlbum.ALL -> Timeline(
                     Modifier.padding(padding), currentItems, key = albumPath ?: special.name,
                     selected = selected, onSelect = { selected = toggle(selected, it.uri) },
+                    onToggleGroup = { group ->
+                        val ids = group.map { it.uri }.toSet()
+                        selected = if (ids.isNotEmpty() && ids.all { selected.contains(it) }) selected - ids else selected + ids
+                    },
                     onOpen = { item -> viewerIndex = currentItems.indexOf(item) }
                 )
                 else -> AlbumsPage(
@@ -311,7 +315,7 @@ private fun toggle(old: Set<Uri>, uri: Uri): Set<Uri> = if (old.contains(uri)) o
 @Composable
 private fun Timeline(
     modifier: Modifier, media: List<MediaEntry>, key: String,
-    selected: Set<Uri>, onSelect: (MediaEntry) -> Unit, onOpen: (MediaEntry) -> Unit
+    selected: Set<Uri>, onSelect: (MediaEntry) -> Unit, onToggleGroup: (List<MediaEntry>) -> Unit, onOpen: (MediaEntry) -> Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("timeline_state", Context.MODE_PRIVATE) }
@@ -348,15 +352,25 @@ private fun Timeline(
         ) {
             grouped.forEach { (period, entries) ->
                 item(key = "header_$period") {
-                    Text(
-                        when (level) {
-                            TimelineLevel.DAY -> prettyDay(period) + " · ${entries.size} 项"
-                            TimelineLevel.MONTH -> period.replace("-", "年") + "月 · ${entries.size} 项"
-                            TimelineLevel.YEAR -> period + "年 · ${entries.size} 项"
-                        },
-                        Modifier.fillMaxWidth().padding(start = 12.dp, top = 16.dp, bottom = 8.dp),
-                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold
-                    )
+                    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            when (level) {
+                                TimelineLevel.DAY -> prettyDay(period) + " · ${entries.size} 项"
+                                TimelineLevel.MONTH -> period.replace("-", "年") + "月 · ${entries.size} 项"
+                                TimelineLevel.YEAR -> period + "年 · ${entries.size} 项"
+                            },
+                            Modifier.weight(1f).padding(start = 4.dp),
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold
+                        )
+                        if (level == TimelineLevel.DAY) {
+                            val state = when {
+                                entries.all { selected.contains(it.uri) } -> androidx.compose.ui.state.ToggleableState.On
+                                entries.any { selected.contains(it.uri) } -> androidx.compose.ui.state.ToggleableState.Indeterminate
+                                else -> androidx.compose.ui.state.ToggleableState.Off
+                            }
+                            TriStateCheckbox(state = state, onClick = { onToggleGroup(entries) })
+                        }
+                    }
                 }
                 if (level == TimelineLevel.DAY) {
                     val folders = entries.groupBy { it.relativePath }.toSortedMap()
@@ -366,6 +380,12 @@ private fun Timeline(
                                 Icon(Icons.Default.Folder, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                                 Text(path.trimEnd('/').ifBlank { "根目录" }, Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.labelLarge, maxLines = 1)
                                 Text("${folderItems.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                val folderState = when {
+                                    folderItems.all { selected.contains(it.uri) } -> androidx.compose.ui.state.ToggleableState.On
+                                    folderItems.any { selected.contains(it.uri) } -> androidx.compose.ui.state.ToggleableState.Indeterminate
+                                    else -> androidx.compose.ui.state.ToggleableState.Off
+                                }
+                                TriStateCheckbox(state = folderState, onClick = { onToggleGroup(folderItems) })
                             }
                         }
                         items(folderItems.chunked(columns), key = { row -> "row_${period}_${path}_${row.first().uri}" }) { row ->

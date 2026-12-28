@@ -730,6 +730,8 @@ private fun SpecialRow(title: String, subtitle: String, icon: androidx.compose.u
 @Composable
 private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set<Uri>, select: (MediaEntry) -> Unit, refresh: () -> Unit, launcher: androidx.activity.compose.ManagedActivityResultLauncher<androidx.activity.result.IntentSenderRequest, androidx.activity.result.ActivityResult>) {
     val context = LocalContext.current
+    var confirmDelete by remember { mutableStateOf(false) }
+    var deleteAll by remember { mutableStateOf(false) }
     Column(modifier.fillMaxSize()) {
         Text("由 Android 系统媒体回收站管理。系统保留期限与设备策略有关。", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
         if (Build.VERSION.SDK_INT < 30) {
@@ -751,9 +753,34 @@ private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set
                     val req = MediaStore.createTrashRequest(context.contentResolver, selected.toList(), false)
                     launcher.launch(androidx.activity.result.IntentSenderRequest.Builder(req).build())
                 }, enabled = selected.isNotEmpty()) { Text("恢复所选") }
+                OutlinedButton(onClick = { deleteAll = false; confirmDelete = true }, enabled = selected.isNotEmpty()) {
+                    Text("永久删除所选")
+                }
                 OutlinedButton(onClick = { refresh() }) { Text("刷新") }
             }
+            TextButton(
+                onClick = { deleteAll = true; confirmDelete = true },
+                modifier = Modifier.align(Alignment.End).padding(end = 12.dp)
+            ) { Text("清空回收站") }
         }
+    }
+    if (confirmDelete && Build.VERSION.SDK_INT >= 30) {
+        val targets = if (deleteAll) items.map { it.uri } else selected.toList()
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(if (deleteAll) "清空最近删除？" else "永久删除所选项目？") },
+            text = { Text("此操作将请求 Android 系统永久删除所选媒体，删除后无法通过本应用恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    if (targets.isNotEmpty()) {
+                        val request = MediaStore.createDeleteRequest(context.contentResolver, targets)
+                        launcher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
+                    }
+                }) { Text("继续") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } }
+        )
     }
 }
 

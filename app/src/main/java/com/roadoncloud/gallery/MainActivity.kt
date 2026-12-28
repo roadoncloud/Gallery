@@ -374,7 +374,14 @@ private fun GalleryApp() {
                         val ids = group.map { it.uri }.toSet()
                         selected = if (ids.isNotEmpty() && ids.all { selected.contains(it) }) selected - ids else selected + ids
                     },
-                    onOpen = { item -> viewerIndex = currentItems.indexOf(item) }
+                    onOpen = { item -> viewerIndex = currentItems.indexOf(item) },
+                    onOpenFolder = { path ->
+                        if (path.isNotBlank()) {
+                            albumPath = path
+                            special = SpecialAlbum.ALL
+                            selected = emptySet()
+                        }
+                    }
                 )
                 else -> AlbumsPage(
                     Modifier.padding(padding), media, search, { search = it }, pinned,
@@ -582,7 +589,8 @@ private fun toggle(old: Set<Uri>, uri: Uri): Set<Uri> = if (old.contains(uri)) o
 @Composable
 private fun Timeline(
     modifier: Modifier, media: List<MediaEntry>, key: String,
-    selected: Set<Uri>, onSelect: (MediaEntry) -> Unit, onToggleGroup: (List<MediaEntry>) -> Unit, onOpen: (MediaEntry) -> Unit
+    selected: Set<Uri>, onSelect: (MediaEntry) -> Unit, onToggleGroup: (List<MediaEntry>) -> Unit,
+    onOpen: (MediaEntry) -> Unit, onOpenFolder: (String) -> Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("timeline_state", Context.MODE_PRIVATE) }
@@ -643,7 +651,11 @@ private fun Timeline(
                     val folders = entries.groupBy { it.relativePath }.toSortedMap()
                     folders.forEach { (path, folderItems) ->
                         item(key = "folder_${period}_${path}") {
-                            Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { onOpenFolder(path) }
+                                    .padding(start = 12.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Icon(Icons.Default.Folder, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                                 Text(path.trimEnd('/').ifBlank { "根目录" }, Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.labelLarge, maxLines = 1)
                                 Text("${folderItems.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

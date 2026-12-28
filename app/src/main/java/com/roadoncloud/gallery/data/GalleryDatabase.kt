@@ -27,6 +27,9 @@ interface AlbumMetadataDao {
     @Query("SELECT * FROM album_metadata WHERE path = :path LIMIT 1")
     suspend fun find(path: String): AlbumMetadata?
 
+    @Query("DELETE FROM album_metadata WHERE path = :path")
+    suspend fun delete(path: String)
+
     @Upsert
     suspend fun upsert(metadata: AlbumMetadata)
 

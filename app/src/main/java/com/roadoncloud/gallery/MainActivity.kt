@@ -81,7 +81,7 @@ import kotlin.math.abs
 private data class MediaEntry(
     val uri: Uri, val name: String, val relativePath: String, val fullPath: String,
     val time: Long, val video: Boolean, val gif: Boolean, val size: Long, val duration: Long,
-    val width: Long, val height: Long, val mime: String
+    val width: Long, val height: Long, val mime: String, val dateModified: Long
 )
 
 private fun isProtectedPath(path: String, protectedPaths: Set<String>): Boolean {
@@ -142,7 +142,7 @@ private fun captureTime(context: Context, uri: Uri, taken: Long, modified: Long,
     return if (modified > 0L) modified * 1000L else 0L
 }
 
-private fun scanMedia(context: Context, trashed: Boolean = false): List<MediaEntry> {
+private fun scanMedia(context: Context, trashed: Boolean = false, cachedByUri: Map<String, MediaIndexEntity> = emptyMap()): List<MediaEntry> {
     val output = mutableListOf<MediaEntry>()
     fun read(collection: Uri, isVideo: Boolean) {
         val columns = arrayOf(
@@ -179,11 +179,18 @@ private fun scanMedia(context: Context, trashed: Boolean = false): List<MediaEnt
                     val duration = cursor.getLong(7)
                     val width = cursor.getLong(8)
                     val height = cursor.getLong(9)
-                    val time = captureTime(context, uri, taken, modified, isVideo)
+                    val previous = if (!trashed) cachedByUri[uri.toString()] else null
+                    val unchanged = previous != null &&
+                        previous.dateModified == modified && previous.size == size &&
+                        previous.relativePath == path && previous.name == name &&
+                        previous.width == width && previous.height == height &&
+                        previous.mime == mime && previous.video == isVideo
+                    // Reuse the cached capture time for unchanged files to avoid repeated EXIF reads.
+                    val time = if (unchanged) previous!!.time else captureTime(context, uri, taken, modified, isVideo)
                     output += MediaEntry(
                         uri, name, path, path + name, time, isVideo,
                         !isVideo && (mime.equals("image/gif", true) || name.endsWith(".gif", true)),
-                        size, if (isVideo) duration else 0L, width, height, mime
+                        size, if (isVideo) duration else 0L, width, height, mime, modified
                     )
                 }
             }
@@ -210,7 +217,8 @@ private fun prettyDay(key: String): String = try {
 private fun GalleryApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val mediaIndexDao = remember { GalleryDatabase.get(context).mediaIndexDao() }
+    val galleryDatabase = remember { GalleryDatabase.get(context) }
+    val mediaIndexDao = remember { galleryDatabase.mediaIndexDao() }
     val settings by context.gallerySettings.data.collectAsState(initial = null as Preferences?)
     var permission by remember { mutableStateOf(hasAnyMediaAccess(context)) }
     var media by remember { mutableStateOf(emptyList<MediaEntry>()) }
@@ -255,34 +263,33 @@ private fun GalleryApp() {
         refreshJob = scope.launch {
             delay(120L)
             // Show the last local snapshot immediately on cold start; MediaStore remains authoritative.
-            if (media.isEmpty()) {
-                val cached = withContext(Dispatchers.IO) { mediaIndexDao.getAll() }
-                if (cached.isNotEmpty()) {
-                    media = cached.map { row ->
-                        val path = row.relativePath
-                        MediaEntry(
-                            Uri.parse(row.uri), row.name, path, path + row.name, row.time,
-                            row.video, row.gif, row.size, row.duration, row.width, row.height, row.mime
-                        )
-                    }.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
-                }
+            val cached = withContext(Dispatchers.IO) { mediaIndexDao.getAll() }
+            if (media.isEmpty() && cached.isNotEmpty()) {
+                media = cached.map { row ->
+                    val path = row.relativePath
+                    MediaEntry(
+                        Uri.parse(row.uri), row.name, path, path + row.name, row.time,
+                        row.video, row.gif, row.size, row.duration, row.width, row.height, row.mime, row.dateModified
+                    )
+                }.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
             }
+            val generation = withContext(Dispatchers.IO) { mediaIndexDao.maxGeneration() + 1L }
             val result = withContext(Dispatchers.IO) {
-                scanMedia(context) to scanMedia(context, true)
+                scanMedia(context, cachedByUri = cached.associateBy { it.uri }) to scanMedia(context, true)
             }
             media = result.first
             trash = result.second
             withContext(Dispatchers.IO) {
-                mediaIndexDao.clear()
                 if (result.first.isNotEmpty()) {
                     mediaIndexDao.insertAll(result.first.map { entry ->
                         MediaIndexEntity(
                             entry.uri.toString(), entry.name, entry.relativePath, entry.time,
                             entry.video, entry.gif, entry.size, entry.duration,
-                            entry.width, entry.height, entry.mime
+                            entry.width, entry.height, entry.mime, entry.dateModified, generation
                         )
                     })
                 }
+                mediaIndexDao.deleteNotSeen(generation)
             }
         }
     }

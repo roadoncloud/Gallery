@@ -61,8 +61,7 @@ import com.roadoncloud.gallery.data.gallerySettings
 import com.roadoncloud.gallery.data.GallerySettingKeys
 import com.roadoncloud.gallery.data.GalleryDatabase
 import com.roadoncloud.gallery.data.AlbumMetadata
-import kotlinx.coroutines.flow.first
-import androidx.datastore.preferences.core.emptyPreferences
+import kotlinx.coroutines.flow.collect
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.launch
@@ -199,9 +198,9 @@ private fun prettyDay(key: String): String = try {
 private fun GalleryApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val settings by context.gallerySettings.data.collectAsState(initial = emptyPreferences())
-    var settingsReady by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { context.gallerySettings.data.first(); settingsReady = true }
+    val settings by produceState<Preferences?>(null, context) {
+        context.gallerySettings.data.collect { value = it }
+    }
     var permission by remember { mutableStateOf(hasAnyMediaAccess(context)) }
     var media by remember { mutableStateOf(emptyList<MediaEntry>()) }
     var trash by remember { mutableStateOf(emptyList<MediaEntry>()) }
@@ -226,9 +225,8 @@ private fun GalleryApp() {
     var protectedPaths by remember { mutableStateOf(emptySet<String>()) }
     var sortMode by remember { mutableStateOf("manual") }
     var themeMode by remember { mutableStateOf("system") }
-    LaunchedEffect(settings, settingsReady) {
-        if (!settingsReady) return@LaunchedEffect
-        val stored = settings
+    LaunchedEffect(settings) {
+        val stored = settings ?: return@LaunchedEffect
         recentMoveTargets = stored[GallerySettingKeys.recentMoveTargets].orEmpty().split("\n").filter { it.isNotBlank() }
         albumGrid = (stored[GallerySettingKeys.albumGrid] ?: 3).coerceIn(2, 4)
         albumListMode = stored[GallerySettingKeys.albumList] ?: false
@@ -625,16 +623,15 @@ private fun Timeline(
     onOpen: (MediaEntry) -> Unit, onOpenFolder: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val timelineSettings by context.gallerySettings.data.collectAsState(initial = emptyPreferences())
-    var timelineSettingsReady by remember(key) { mutableStateOf(false) }
+    val timelineSettings by produceState<Preferences?>(null, context, key) {
+        context.gallerySettings.data.collect { value = it }
+    }
     var timelineRestored by remember(key) { mutableStateOf(false) }
-    LaunchedEffect(key) { context.gallerySettings.data.first(); timelineSettingsReady = true }
     var columns by remember(key) { mutableIntStateOf(3) }
     val level = when (columns) { 3, 4 -> TimelineLevel.DAY; 6, 8 -> TimelineLevel.MONTH; else -> TimelineLevel.YEAR }
     val listState = rememberLazyListState()
-    LaunchedEffect(timelineSettings, key, timelineSettingsReady) {
-        if (!timelineSettingsReady) return@LaunchedEffect
-        val stored = timelineSettings
+    LaunchedEffect(timelineSettings, key) {
+        val stored = timelineSettings ?: return@LaunchedEffect
         columns = (stored[GallerySettingKeys.timelineColumns(key)] ?: 3).let { saved ->
             gridStops.minByOrNull { stop -> kotlin.math.abs(stop - saved) } ?: 3
         }
@@ -912,9 +909,9 @@ private fun AlbumsPage(
             renameStatus = "系统未授予文件夹重命名权限，原文件未修改。"
         }
     }
-    val albumSettings by context.gallerySettings.data.collectAsState(initial = emptyPreferences())
-    var albumSettingsReady by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { context.gallerySettings.data.first(); albumSettingsReady = true }
+    val albumSettings by produceState<Preferences?>(null, context) {
+        context.gallerySettings.data.collect { value = it }
+    }
     var aliases by remember { mutableStateOf(emptyMap<String, String>()) }
     var renamePath by remember { mutableStateOf<String?>(null) }
     var aliasDraft by remember { mutableStateOf("") }
@@ -926,9 +923,8 @@ private fun AlbumsPage(
         covers = albumMetadata.filter { it.coverUri.isNotBlank() }.associate { it.path to it.coverUri }
         manualOrder = albumMetadata.filter { it.manualOrder != Int.MAX_VALUE }.sortedBy { it.manualOrder }.map { it.path }
     }
-    LaunchedEffect(albumSettings, albumSettingsReady) {
-        if (!albumSettingsReady) return@LaunchedEffect
-        val stored = albumSettings
+    LaunchedEffect(albumSettings) {
+        val stored = albumSettings ?: return@LaunchedEffect
         val existing = albumDao.observeAll().first()
         if (existing.isEmpty()) {
             fun decodeMap(raw: String): Map<String, String> = runCatching {

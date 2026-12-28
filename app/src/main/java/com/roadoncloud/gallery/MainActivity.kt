@@ -693,7 +693,7 @@ private fun AlbumsPage(
     }
     fun moveAlbum(path: String, direction: Int) {
         val ranks = manualOrder.withIndex().associate { it.value to it.index }
-        val paths = albums.map { it.first }.sortedBy { ranks[it] ?: Int.MAX_VALUE }.toMutableList()
+        val paths = media.map { it.relativePath }.distinct().sortedBy { ranks[it] ?: Int.MAX_VALUE }.toMutableList()
         val index = paths.indexOf(path)
         val next = index + direction
         if (index < 0 || next !in paths.indices) return

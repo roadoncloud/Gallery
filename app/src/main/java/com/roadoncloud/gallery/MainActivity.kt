@@ -104,20 +104,20 @@ private fun hasAnyMediaAccess(context: Context): Boolean = requestedPermissions(
 }
 
 private fun captureTime(context: Context, uri: Uri, taken: Long, modified: Long, video: Boolean): Long {
-    if (taken > 0L) return taken
+    // The capture-time priority is intentional: embedded original EXIF first,
+    // then MediaStore DATE_TAKEN, and finally the file modification timestamp.
     if (!video) {
         try {
             context.contentResolver.openInputStream(uri)?.use { stream ->
-                val exif = ExifInterface(stream)
-                val value = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
-                    ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
-                if (value != null) {
+                val value = ExifInterface(stream).getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                if (!value.isNullOrBlank()) {
                     val parsed = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(value)?.time
                     if (parsed != null) return parsed
                 }
             }
         } catch (_: Exception) { }
     }
+    if (taken > 0L) return taken
     return if (modified > 0L) modified * 1000L else 0L
 }
 
@@ -208,18 +208,43 @@ private fun GalleryApp() {
     var protectedPaths by remember { mutableStateOf(prefs.getStringSet("protected_paths", emptySet())?.toSet() ?: emptySet()) }
     var sortMode by remember { mutableStateOf(prefs.getString("album_sort", "manual") ?: "manual") }
     var themeMode by remember { mutableStateOf(prefs.getString("theme", "system") ?: "system") }
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        permission = hasAnyMediaAccess(context)
-        if (permission) {
-            media = scanMedia(context)
-            trash = scanMedia(context, true)
+    fun refresh() {
+        if (!permission) return
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                scanMedia(context) to scanMedia(context, true)
+            }
+            media = result.first
+            trash = result.second
         }
     }
-    val trashLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
-        media = scanMedia(context); trash = scanMedia(context, true); selected = emptySet()
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        permission = hasAnyMediaAccess(context)
+        if (permission) refresh()
     }
-    fun refresh() { media = scanMedia(context); trash = scanMedia(context, true) }
+    val trashLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+        refresh()
+        selected = emptySet()
+    }
     LaunchedEffect(permission) { if (permission) refresh() }
+
+    DisposableEffect(permission, context) {
+        if (!permission) return@DisposableEffect onDispose { }
+        val handler = Handler(Looper.getMainLooper())
+        val refreshTask = Runnable { refresh() }
+        val observer = object : ContentObserver(handler) {
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                handler.removeCallbacks(refreshTask)
+                handler.postDelayed(refreshTask, 650L)
+            }
+        }
+        context.contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer)
+        context.contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer)
+        onDispose {
+            handler.removeCallbacks(refreshTask)
+            context.contentResolver.unregisterContentObserver(observer)
+        }
+    }
 
     val currentItems = when {
         special == SpecialAlbum.TRASH -> trash

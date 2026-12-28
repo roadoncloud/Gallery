@@ -59,6 +59,7 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
 private data class MediaEntry(
@@ -642,9 +643,33 @@ private fun AlbumsPage(
     onTheme: (String) -> Unit
 ) {
     var showSort by remember { mutableStateOf(false) }
-    val albums = remember(media) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("gallery_v14", Context.MODE_PRIVATE) }
+    var aliases by remember {
+        mutableStateOf(runCatching {
+            val json = JSONObject(prefs.getString("album_aliases", "{}") ?: "{}")
+            buildMap {
+                val keys = json.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    put(key, json.optString(key))
+                }
+            }
+        }.getOrDefault(emptyMap()))
+    }
+    var renamePath by remember { mutableStateOf<String?>(null) }
+    var aliasDraft by remember { mutableStateOf("") }
+    fun saveAlias(path: String, alias: String) {
+        val updated = aliases.toMutableMap()
+        if (alias.isBlank()) updated.remove(path) else updated[path] = alias.trim()
+        aliases = updated
+        val json = JSONObject()
+        updated.forEach { (key, value) -> json.put(key, value) }
+        prefs.edit().putString("album_aliases", json.toString()).apply()
+    }
+    val albums = remember(media, aliases) {
         media.groupBy { it.relativePath }.map { (path, entries) ->
-            Triple(path, path.trimEnd('/').substringAfterLast('/').ifBlank { "根目录" }, entries)
+            Triple(path, aliases[path] ?: path.trimEnd('/').substringAfterLast('/').ifBlank { "根目录" }, entries)
         }
     }
     val filtered = albums.filter { it.first.contains(search, true) || it.second.contains(search, true) || it.third.any { item -> item.name.contains(search, true) } }
@@ -666,8 +691,14 @@ private fun AlbumsPage(
         }
         LazyColumn(contentPadding = PaddingValues(bottom = 18.dp)) {
             if (top.isNotEmpty()) {
-                if (listMode) items(top, key = { "p_${it.first}" }) { AlbumRow(it, true, onOpen, onPin) }
-                else items(top.chunked(grid)) { row -> AlbumCoverRow(row, grid, onOpen, onPin, pinned) }
+                if (listMode) items(top, key = { "p_${it.first}" }) { AlbumRow(it, true, onOpen, onPin) { path ->
+                    renamePath = path
+                    aliasDraft = aliases[path].orEmpty()
+                } }
+                else items(top.chunked(grid)) { row -> AlbumCoverRow(row, grid, onOpen, onPin, pinned) { path ->
+                    renamePath = path
+                    aliasDraft = aliases[path].orEmpty()
+                } }
             }
             item { Text("快捷入口", Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp), fontWeight = FontWeight.SemiBold) }
             item { SpecialRow("全部照片", "按日期和来源文件夹查看", Icons.Default.Collections) { onSpecial(SpecialAlbum.ALL) } }
@@ -680,7 +711,10 @@ private fun AlbumsPage(
                     TextButton(onClick = { onGrid(if (grid == 4) 2 else grid + 1) }) { Text("${grid}列") }
                 }
             }
-            if (listMode) items(normal, key = { "n_${it.first}" }) { AlbumRow(it, false, onOpen, onPin) }
+            if (listMode) items(normal, key = { "n_${it.first}" }) { AlbumRow(it, false, onOpen, onPin) { path ->
+                renamePath = path
+                aliasDraft = aliases[path].orEmpty()
+            } }
             else items(normal.chunked(grid)) { row -> AlbumCoverRow(row, grid, onOpen, onPin, pinned) }
             item {
                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -690,6 +724,31 @@ private fun AlbumsPage(
                 }
             }
         }
+    }
+    if (renamePath != null) {
+        AlertDialog(
+            onDismissRequest = { renamePath = null },
+            title = { Text("设置相册别名") },
+            text = {
+                Column {
+                    Text("原始路径：${renamePath}")
+                    OutlinedTextField(
+                        value = aliasDraft,
+                        onValueChange = { aliasDraft = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("留空则使用文件夹原名") }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    renamePath?.let { saveAlias(it, aliasDraft) }
+                    renamePath = null
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { renamePath = null }) { Text("取消") } }
+        )
     }
     if (showSort) AlertDialog(
         onDismissRequest = { showSort = false }, title = { Text("相册排序") },
@@ -703,12 +762,17 @@ private fun AlbumsPage(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AlbumCoverRow(row: List<Triple<String, String, List<MediaEntry>>>, columns: Int, open: (String) -> Unit, pin: (String) -> Unit, pinned: Set<String>) {
+private fun AlbumCoverRow(row: List<Triple<String, String, List<MediaEntry>>>, columns: Int, open: (String) -> Unit, pin: (String) -> Unit, pinned: Set<String>, rename: (String) -> Unit) {
     Row(Modifier.fillMaxWidth()) {
         row.forEach { album ->
             Column(Modifier.weight(1f).padding(5.dp).combinedClickable(onClick = { open(album.first) }, onLongClick = { pin(album.first) })) {
                 AsyncImage(album.third.firstOrNull()?.uri, album.second, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)))
-                Text(album.second, Modifier.padding(top = 5.dp), maxLines = 1, style = MaterialTheme.typography.bodyMedium)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(album.second, Modifier.weight(1f).padding(top = 5.dp), maxLines = 1, style = MaterialTheme.typography.bodyMedium)
+                    IconButton(onClick = { rename(album.first) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Edit, "设置别名", Modifier.size(17.dp))
+                    }
+                }
                 Text("${album.third.size} 项", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
         }
@@ -718,13 +782,14 @@ private fun AlbumCoverRow(row: List<Triple<String, String, List<MediaEntry>>>, c
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AlbumRow(album: Triple<String, String, List<MediaEntry>>, isPinned: Boolean, open: (String) -> Unit, pin: (String) -> Unit) {
+private fun AlbumRow(album: Triple<String, String, List<MediaEntry>>, isPinned: Boolean, open: (String) -> Unit, pin: (String) -> Unit, rename: (String) -> Unit) {
     Row(Modifier.fillMaxWidth().combinedClickable(onClick = { open(album.first) }, onLongClick = { pin(album.first) }).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         AsyncImage(album.third.firstOrNull()?.uri, album.second, Modifier.size(68.dp).clip(RoundedCornerShape(9.dp)))
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(album.second, fontWeight = FontWeight.Medium)
             Text("${album.third.size} 项 · ${album.first}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
         }
+        IconButton(onClick = { rename(album.first) }) { Icon(Icons.Default.Edit, "设置别名") }
         IconButton(onClick = { pin(album.first) }) { Icon(Icons.Default.PushPin, null, tint = if (isPinned) MaterialTheme.colorScheme.primary else Color.LightGray) }
     }
 }

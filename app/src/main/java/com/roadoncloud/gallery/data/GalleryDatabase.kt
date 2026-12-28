@@ -131,11 +131,31 @@ interface MoveJobDao {
     suspend fun getJob(jobId: Long): MoveJobEntity?
 }
 
-@Database(entities = [AlbumMetadata::class, MediaIndexEntity::class, MoveJobEntity::class, MoveJobItemEntity::class], version = 4, exportSchema = false)
+@Entity(tableName = "custom_folders")
+data class CustomFolderEntity(
+    @PrimaryKey val documentUri: String,
+    val treeUri: String,
+    val displayName: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Dao
+interface CustomFolderDao {
+    @Query("SELECT * FROM custom_folders ORDER BY displayName COLLATE NOCASE ASC")
+    fun observeAll(): Flow<List<CustomFolderEntity>>
+
+    @androidx.room.Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(folder: CustomFolderEntity)
+
+    @Query("DELETE FROM custom_folders WHERE documentUri = :documentUri")
+    suspend fun delete(documentUri: String)
+}
+@Database(entities = [AlbumMetadata::class, MediaIndexEntity::class, MoveJobEntity::class, MoveJobItemEntity::class, CustomFolderEntity::class], version = 5, exportSchema = false)
 abstract class GalleryDatabase : RoomDatabase() {
     abstract fun albumMetadataDao(): AlbumMetadataDao
     abstract fun mediaIndexDao(): MediaIndexDao
     abstract fun moveJobDao(): MoveJobDao
+    abstract fun customFolderDao(): CustomFolderDao
 
     companion object {
 
@@ -162,6 +182,12 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("CREATE TABLE IF NOT EXISTS custom_folders (documentUri TEXT NOT NULL PRIMARY KEY, treeUri TEXT NOT NULL, displayName TEXT NOT NULL, createdAt INTEGER NOT NULL)")
+            }
+        }
+
         @Volatile private var instance: GalleryDatabase? = null
 
         fun get(context: Context): GalleryDatabase =
@@ -170,7 +196,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                     context.applicationContext,
                     GalleryDatabase::class.java,
                     "gallery-local.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
             }
     }
 }

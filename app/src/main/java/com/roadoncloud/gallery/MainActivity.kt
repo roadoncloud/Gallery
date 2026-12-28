@@ -71,6 +71,8 @@ import androidx.work.WorkManager
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.ExistingWorkPolicy
 import androidx.work.workDataOf
+import androidx.work.getWorkInfoByIdFlow
+import java.util.UUID
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import androidx.datastore.preferences.core.edit
@@ -265,6 +267,7 @@ private fun GalleryApp() {
     var viewerIndex by remember { mutableIntStateOf(-1) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var moveBusy by remember { mutableStateOf(false) }
+    var activeMoveWorkId by remember { mutableStateOf<UUID?>(null) }
     var refreshJob by remember { mutableStateOf<Job?>(null) }
     var moveProgress by remember { mutableFloatStateOf(0f) }
     var moveProgressText by remember { mutableStateOf("") }
@@ -389,11 +392,14 @@ private fun GalleryApp() {
                         .addTag("gallery-media-move")
                         .build()
                     WorkManager.getInstance(context).enqueueUniqueWork("gallery-media-move-" + jobId, ExistingWorkPolicy.KEEP, request)
+                    activeMoveWorkId = request.id
+                    moveBusy = true
+                    moveProgress = 0f
+                    moveProgressText = "正在等待后台任务启动…"
                     recentMoveTargets = (listOf(target.trim().trim('/') + "/") + recentMoveTargets).distinct().take(8)
                     context.gallerySettings.edit { it[GallerySettingKeys.recentMoveTargets] = recentMoveTargets.joinToString("\n") }
                     selected = emptySet()
-                    showMoveDialog = false
-                    moveMessage = "已提交后台移动任务，共 " + entries.size + " 项。可在通知栏查看进度；返回相册后会自动刷新。"
+                    moveMessage = "已提交后台移动任务，共 " + entries.size + " 项。可在此窗口查看实时进度。"
                 } catch (error: Exception) {
                     moveMessage = "后台任务创建失败：" + (error.message ?: "未知错误")
                 }
@@ -427,6 +433,35 @@ private fun GalleryApp() {
             refresh()
         }
     }
+    LaunchedEffect(activeMoveWorkId) {
+        val workId = activeMoveWorkId ?: return@LaunchedEffect
+        WorkManager.getInstance(context).getWorkInfoByIdFlow(workId).collect { info ->
+            if (info == null) return@collect
+            val completed = info.progress.getInt("completed", 0)
+            val total = info.progress.getInt("total", 0)
+            if (total > 0) {
+                moveProgress = completed.toFloat() / total.coerceAtLeast(1)
+                moveProgressText = "后台移动进度：$completed/$total"
+            } else if (!info.state.isFinished) {
+                moveProgressText = "正在等待后台任务启动…"
+            }
+            if (info.state.isFinished) {
+                moveBusy = false
+                if (info.state == androidx.work.WorkInfo.State.SUCCEEDED) {
+                    val succeeded = info.outputData.getInt("succeeded", 0)
+                    val failed = info.outputData.getInt("failed", 0)
+                    moveProgress = 1f
+                    moveProgressText = "处理完成：成功 $succeeded 项，失败 $failed 项"
+                    moveMessage = "后台移动完成：成功 $succeeded 项，失败 $failed 项。"
+                } else {
+                    moveMessage = "后台移动任务未能完成（${info.state}）。未成功移动的原文件会保留，请检查权限后重试。"
+                }
+                activeMoveWorkId = null
+                refresh()
+            }
+        }
+    }
+
     LaunchedEffect(permission) { if (permission) refresh() }
 
     DisposableEffect(permission, context) {

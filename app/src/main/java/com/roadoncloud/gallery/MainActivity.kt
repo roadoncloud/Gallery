@@ -365,6 +365,7 @@ private fun GalleryApp() {
                     })
                     val request = OneTimeWorkRequestBuilder<MediaMoveWorker>()
                         .setInputData(workDataOf(MediaMoveWorker.KEY_JOB_ID to jobId))
+                        .addTag("gallery-media-move")
                         .build()
                     WorkManager.getInstance(context).enqueueUniqueWork("gallery-media-move-" + jobId, ExistingWorkPolicy.KEEP, request)
                     recentMoveTargets = (listOf(target.trim().trim('/') + "/") + recentMoveTargets).distinct().take(8)
@@ -378,6 +379,11 @@ private fun GalleryApp() {
             }
         } else {
             moveMessage = "系统未授予移动权限，文件未修改。"
+        }
+    }
+    LaunchedEffect(context) {
+        WorkManager.getInstance(context).getWorkInfosByTagFlow("gallery-media-move").collect { infos ->
+            if (infos.any { it.state.isFinished }) refresh()
         }
     }
     val legacyDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->

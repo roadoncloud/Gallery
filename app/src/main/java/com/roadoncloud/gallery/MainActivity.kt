@@ -484,7 +484,7 @@ private fun GalleryApp() {
                     Text("允许访问本机照片和视频后即可浏览", Modifier.padding(16.dp))
                     Button(onClick = { permissionLauncher.launch(requestedPermissions()) }) { Text("授予媒体权限") }
                 }
-                special == SpecialAlbum.TRASH -> TrashPage(Modifier.padding(padding), trash, selected, { selected = toggle(selected, it.uri) }, { refresh() }, trashLauncher), protectedPaths
+                special == SpecialAlbum.TRASH -> TrashPage(Modifier.padding(padding), trash, selected, { selected = toggle(selected, it.uri) }, { refresh() }, trashLauncher, protectedPaths)
                 tab == 0 || albumPath != null || special != SpecialAlbum.ALL || showAllPhotosFromAlbums -> Timeline(
                     Modifier.padding(padding), currentItems, key = albumPath ?: special.name,
                     selected = selected, onSelect = { selected = toggle(selected, it.uri) },

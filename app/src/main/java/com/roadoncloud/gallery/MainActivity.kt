@@ -184,6 +184,7 @@ private fun GalleryApp() {
     var tab by remember { mutableIntStateOf(0) }
     var albumPath by remember { mutableStateOf<String?>(null) }
     var special by remember { mutableStateOf(SpecialAlbum.ALL) }
+    var showAllPhotosFromAlbums by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(setOf<Uri>()) }
     var viewerIndex by remember { mutableIntStateOf(-1) }
@@ -224,10 +225,10 @@ private fun GalleryApp() {
         Scaffold(
             containerColor = colors.background,
             topBar = {
-                if (albumPath != null || special != SpecialAlbum.ALL) {
+                if (albumPath != null || special != SpecialAlbum.ALL || showAllPhotosFromAlbums) {
                     TopAppBar(
                         title = { Text(if (special == SpecialAlbum.TRASH) "最近删除" else albumPath?.trimEnd('/')?.substringAfterLast('/') ?: when (special) { SpecialAlbum.VIDEO -> "全部视频"; SpecialAlbum.GIF -> "全部动图"; else -> "全部照片" }) },
-                        navigationIcon = { IconButton(onClick = { albumPath = null; special = SpecialAlbum.ALL; selected = emptySet() }) { Icon(Icons.Default.ArrowBack, "返回") } },
+                        navigationIcon = { IconButton(onClick = { albumPath = null; special = SpecialAlbum.ALL; showAllPhotosFromAlbums = false; selected = emptySet() }) { Icon(Icons.Default.ArrowBack, "返回") } },
                         actions = { IconButton(onClick = { refresh() }) { Icon(Icons.Default.Refresh, "刷新") } }
                     )
                 } else {
@@ -258,7 +259,7 @@ private fun GalleryApp() {
                 }
             },
             bottomBar = {
-                if (albumPath == null && special == SpecialAlbum.ALL) NavigationBar {
+                if (albumPath == null && special == SpecialAlbum.ALL && !showAllPhotosFromAlbums) NavigationBar {
                     NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.PhotoLibrary, null) }, label = { Text("全部照片") })
                     NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Folder, null) }, label = { Text("相册") })
                 }
@@ -271,7 +272,7 @@ private fun GalleryApp() {
                     Button(onClick = { permissionLauncher.launch(requestedPermissions()) }) { Text("授予媒体权限") }
                 }
                 special == SpecialAlbum.TRASH -> TrashPage(Modifier.padding(padding), trash, selected, { selected = toggle(selected, it.uri) }, { refresh() }, trashLauncher)
-                tab == 0 || albumPath != null || special != SpecialAlbum.ALL -> Timeline(
+                tab == 0 || albumPath != null || special != SpecialAlbum.ALL || showAllPhotosFromAlbums -> Timeline(
                     Modifier.padding(padding), currentItems, key = albumPath ?: special.name,
                     selected = selected, onSelect = { selected = toggle(selected, it.uri) },
                     onToggleGroup = { group ->
@@ -285,7 +286,12 @@ private fun GalleryApp() {
                     onPin = { path -> pinned = if (pinned.contains(path)) pinned - path else pinned + path
                         prefs.edit().putStringSet("pinned", pinned).apply() },
                     onOpen = { path -> albumPath = path; special = SpecialAlbum.ALL },
-                    onSpecial = { special = it; albumPath = null; if (it == SpecialAlbum.ALL) tab = 0 },
+                    onSpecial = { chosen ->
+                        selected = emptySet()
+                        albumPath = null
+                        special = chosen
+                        showAllPhotosFromAlbums = chosen == SpecialAlbum.ALL
+                    },
                     grid = albumGrid, onGrid = { albumGrid = it; prefs.edit().putInt("album_grid", it).apply() },
                     listMode = albumListMode, onListMode = { albumListMode = it; prefs.edit().putBoolean("album_list", it).apply() },
                     sort = sortMode, onSort = { sortMode = it; prefs.edit().putString("album_sort", it).apply() },

@@ -459,7 +459,7 @@ private fun GalleryApp() {
                     Text("允许访问本机照片和视频后即可浏览", Modifier.padding(16.dp))
                     Button(onClick = { permissionLauncher.launch(requestedPermissions()) }) { Text("授予媒体权限") }
                 }
-                special == SpecialAlbum.TRASH -> TrashPage(Modifier.padding(padding), trash, selected, { selected = toggle(selected, it.uri) }, { refresh() }, trashLauncher)
+                special == SpecialAlbum.TRASH -> TrashPage(Modifier.padding(padding), trash, selected, { selected = toggle(selected, it.uri) }, { refresh() }, trashLauncher), protectedPaths
                 tab == 0 || albumPath != null || special != SpecialAlbum.ALL || showAllPhotosFromAlbums -> Timeline(
                     Modifier.padding(padding), currentItems, key = albumPath ?: special.name,
                     selected = selected, onSelect = { selected = toggle(selected, it.uri) },
@@ -1499,12 +1499,16 @@ private fun SpecialRow(title: String, subtitle: String, icon: androidx.compose.u
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set<Uri>, select: (MediaEntry) -> Unit, refresh: () -> Unit, launcher: androidx.activity.compose.ManagedActivityResultLauncher<androidx.activity.result.IntentSenderRequest, androidx.activity.result.ActivityResult>) {
+private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set<Uri>, select: (MediaEntry) -> Unit, refresh: () -> Unit, launcher: androidx.activity.compose.ManagedActivityResultLauncher<androidx.activity.result.IntentSenderRequest, androidx.activity.result.ActivityResult>, protectedPaths: Set<String>) {
     val context = LocalContext.current
+    val deletableItems = items.filterNot { isProtectedPath(it.relativePath, protectedPaths) }
+    val deletableUris = deletableItems.map { it.uri }.toSet()
+    val selectedDeletable = selected.filter { it in deletableUris }
     var confirmDelete by remember { mutableStateOf(false) }
     var deleteAll by remember { mutableStateOf(false) }
     Column(modifier.fillMaxSize()) {
         Text("由 Android 系统媒体回收站管理。系统保留期限与设备策略有关。", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+        if (deletableItems.size != items.size) Text("有 ${items.size - deletableItems.size} 项来自受保护文件夹，已排除在永久删除和清空操作之外。", Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         if (Build.VERSION.SDK_INT < 30) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Android 10 不提供 MediaStore 原生回收站接口") }
         } else if (items.isEmpty()) {
@@ -1524,19 +1528,20 @@ private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set
                     val req = MediaStore.createTrashRequest(context.contentResolver, selected.toList(), false)
                     launcher.launch(androidx.activity.result.IntentSenderRequest.Builder(req).build())
                 }, enabled = selected.isNotEmpty()) { Text("恢复所选") }
-                OutlinedButton(onClick = { deleteAll = false; confirmDelete = true }, enabled = selected.isNotEmpty()) {
+                OutlinedButton(onClick = { deleteAll = false; confirmDelete = true }, enabled = selectedDeletable.isNotEmpty()) {
                     Text("永久删除所选")
                 }
                 OutlinedButton(onClick = { refresh() }) { Text("刷新") }
             }
             TextButton(
                 onClick = { deleteAll = true; confirmDelete = true },
+                enabled = deletableItems.isNotEmpty(),
                 modifier = Modifier.align(Alignment.End).padding(end = 12.dp)
-            ) { Text("清空回收站") }
+            ) { Text("清空可删除项目") }
         }
     }
     if (confirmDelete && Build.VERSION.SDK_INT >= 30) {
-        val targets = if (deleteAll) items.map { it.uri } else selected.toList()
+        val targets = if (deleteAll) deletableItems.map { it.uri } else selectedDeletable
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text(if (deleteAll) "清空最近删除？" else "永久删除所选项目？") },

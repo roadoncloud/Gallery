@@ -74,6 +74,10 @@ object GallerySettingKeys {
     val albumAliases = stringPreferencesKey("album_aliases")
     val albumCovers = stringPreferencesKey("album_covers")
     val albumManualOrder = stringPreferencesKey("album_manual_order")
+    val activeTab = intPreferencesKey("active_tab")
+    val activeAlbumPath = stringPreferencesKey("active_album_path")
+    val activeSpecial = stringPreferencesKey("active_special")
+    val showAllPhotosFromAlbums = booleanPreferencesKey("show_all_photos_from_albums")
 
     fun timelineColumns(key: String) = intPreferencesKey("cols_$key")
     fun timelineIndex(key: String) = intPreferencesKey("index_$key")

@@ -236,7 +236,30 @@ private fun GalleryApp() {
                     TopAppBar(
                         title = { Text(if (special == SpecialAlbum.TRASH) "最近删除" else albumPath?.trimEnd('/')?.substringAfterLast('/') ?: when (special) { SpecialAlbum.VIDEO -> "全部视频"; SpecialAlbum.GIF -> "全部动图"; else -> "全部照片" }) },
                         navigationIcon = { IconButton(onClick = { albumPath = null; special = SpecialAlbum.ALL; showAllPhotosFromAlbums = false; selected = emptySet() }) { Icon(Icons.Default.ArrowBack, "返回") } },
-                        actions = { IconButton(onClick = { refresh() }) { Icon(Icons.Default.Refresh, "刷新") } }
+                        actions = {
+                            if (selected.isNotEmpty() && special != SpecialAlbum.TRASH) {
+                                IconButton(onClick = { moveMessage = ""; showMoveDialog = true }) {
+                                    Icon(Icons.Default.DriveFileMove, "移动到文件夹")
+                                }
+                                IconButton(onClick = {
+                                    val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                        type = "*/*"
+                                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(selected.toList()))
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, "分享"))
+                                }) { Icon(Icons.Default.Share, "分享") }
+                                IconButton(onClick = {
+                                    if (Build.VERSION.SDK_INT >= 30) {
+                                        val request = MediaStore.createTrashRequest(context.contentResolver, selected.toList(), true)
+                                        trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
+                                    }
+                                }) { Icon(Icons.Default.Delete, "移至最近删除") }
+                                TextButton(onClick = { selected = emptySet() }) { Text("取消") }
+                            } else {
+                                IconButton(onClick = { refresh() }) { Icon(Icons.Default.Refresh, "刷新") }
+                            }
+                        }
                     )
                 } else {
                     TopAppBar(

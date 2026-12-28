@@ -53,7 +53,7 @@ import androidx.media3.common.MediaItem as PlayerItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.compose.ui.viewinterop.AndroidView
-import coil.compose.AsyncImage
+import coil3.compose.AsyncImage
 import com.roadoncloud.gallery.data.MediaMoveTransaction
 import com.roadoncloud.gallery.data.MoveOutcome
 import kotlinx.coroutines.launch

@@ -9,6 +9,10 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Upsert
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "album_metadata")
@@ -40,11 +44,49 @@ interface AlbumMetadataDao {
     suspend fun deleteMissing(activePaths: List<String>)
 }
 
-@Database(entities = [AlbumMetadata::class], version = 1, exportSchema = false)
+
+@Entity(tableName = "media_index")
+data class MediaIndexEntity(
+    @PrimaryKey val uri: String,
+    val name: String,
+    val relativePath: String,
+    val time: Long,
+    val video: Boolean,
+    val gif: Boolean,
+    val size: Long,
+    val duration: Long,
+    val width: Long,
+    val height: Long,
+    val mime: String
+)
+
+@Dao
+interface MediaIndexDao {
+    @Query("SELECT * FROM media_index")
+    suspend fun getAll(): List<MediaIndexEntity>
+
+    @Query("DELETE FROM media_index")
+    suspend fun clear()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<MediaIndexEntity>)
+}
+
+@Database(entities = [AlbumMetadata::class, MediaIndexEntity::class], version = 2, exportSchema = false)
 abstract class GalleryDatabase : RoomDatabase() {
     abstract fun albumMetadataDao(): AlbumMetadataDao
+    abstract fun mediaIndexDao(): MediaIndexDao
 
     companion object {
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL(
+                    "CREATE TABLE IF NOT EXISTS media_index (uri TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, relativePath TEXT NOT NULL, time INTEGER NOT NULL, video INTEGER NOT NULL, gif INTEGER NOT NULL, size INTEGER NOT NULL, duration INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, mime TEXT NOT NULL)"
+                )
+            }
+        }
+
         @Volatile private var instance: GalleryDatabase? = null
 
         fun get(context: Context): GalleryDatabase =
@@ -53,7 +95,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                     context.applicationContext,
                     GalleryDatabase::class.java,
                     "gallery-local.db"
-                ).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
             }
     }
 }

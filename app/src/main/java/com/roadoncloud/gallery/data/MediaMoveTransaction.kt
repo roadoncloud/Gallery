@@ -128,7 +128,7 @@ class MediaMoveTransaction(private val context: Context) {
     }
 
     private fun normalizeRelativePath(value: String): String? {
-        val normalized = value.replace('\\\\', '/').trim('/')
+        val normalized = value.replace('\\', '/').trim('/')
         if (normalized.isBlank()) return null
         val parts = normalized.split('/')
         if (parts.any { it == "." || it == ".." || it.isBlank() }) return null

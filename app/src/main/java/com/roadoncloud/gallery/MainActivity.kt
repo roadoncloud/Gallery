@@ -1560,7 +1560,7 @@ private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text(if (deleteAll) "清空最近删除？" else "永久删除所选项目？") },
-            text = { Text("此操作将请求 Android 系统永久删除所选媒体，删除后无法通过本应用恢复。") },
+            text = { Text(if (deleteAll) "将永久删除所有未受保护的回收站媒体，受保护目录中的项目会保留。此操作不可撤销。" else "将永久删除所选且未受保护的媒体。此操作不可撤销。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false

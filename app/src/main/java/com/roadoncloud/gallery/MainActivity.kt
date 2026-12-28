@@ -280,8 +280,21 @@ private fun GalleryApp() {
             media = result.first
             trash = result.second
             withContext(Dispatchers.IO) {
-                if (result.first.isNotEmpty()) {
-                    mediaIndexDao.insertAll(result.first.map { entry ->
+                // Mark existing rows in bounded batches so large libraries never exceed
+                // SQLite's bind-parameter limit. Only changed/new rows are rewritten.
+                result.first.map { it.uri.toString() }.chunked(400).forEach { batch ->
+                    mediaIndexDao.markSeen(batch, generation)
+                }
+                val changedRows = result.first.filter { entry ->
+                    val old = cached.firstOrNull { it.uri == entry.uri.toString() }
+                    old == null || old.name != entry.name || old.relativePath != entry.relativePath ||
+                        old.time != entry.time || old.video != entry.video || old.gif != entry.gif ||
+                        old.size != entry.size || old.duration != entry.duration ||
+                        old.width != entry.width || old.height != entry.height ||
+                        old.mime != entry.mime || old.dateModified != entry.dateModified
+                }
+                if (changedRows.isNotEmpty()) {
+                    mediaIndexDao.insertAll(changedRows.map { entry ->
                         MediaIndexEntity(
                             entry.uri.toString(), entry.name, entry.relativePath, entry.time,
                             entry.video, entry.gif, entry.size, entry.duration,

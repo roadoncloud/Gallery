@@ -54,6 +54,8 @@ import coil.compose.AsyncImage
 import com.roadoncloud.gallery.data.MediaMoveTransaction
 import com.roadoncloud.gallery.data.MoveOutcome
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -768,6 +770,28 @@ private fun MediaViewer(
     val item = items.getOrNull(index) ?: return
     val context = LocalContext.current
     var showBars by remember { mutableStateOf(true) }
+    var showDetails by remember { mutableStateOf(false) }
+    var exifSummary by remember(item.uri) { mutableStateOf("读取中…") }
+    LaunchedEffect(item.uri) {
+        exifSummary = withContext(Dispatchers.IO) {
+            if (item.video) "视频文件无照片 EXIF 信息" else try {
+                context.contentResolver.openInputStream(item.uri)?.use { stream ->
+                    val exif = ExifInterface(stream)
+                    listOf(
+                        "拍摄设备" to exif.getAttribute(ExifInterface.TAG_MODEL),
+                        "镜头制造商" to exif.getAttribute(ExifInterface.TAG_LENS_MAKE),
+                        "拍摄时间" to (exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) ?: exif.getAttribute(ExifInterface.TAG_DATETIME)),
+                        "曝光时间" to exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME),
+                        "光圈" to exif.getAttribute(ExifInterface.TAG_F_NUMBER),
+                        "ISO" to exif.getAttribute(ExifInterface.TAG_ISO),
+                        "焦距" to exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)
+                    ).filter { !it.second.isNullOrBlank() }
+                        .joinToString("\n") { "${it.first}：${it.second}" }
+                        .ifBlank { "未读取到可用的 EXIF 信息" }
+                } ?: "无法读取照片元数据"
+            } catch (_: Exception) { "EXIF 信息读取失败或文件不包含 EXIF" }
+        }
+    }
     var scale by remember(item.uri) { mutableFloatStateOf(1f) }
     var offsetX by remember(item.uri) { mutableFloatStateOf(0f) }
     var offsetY by remember(item.uri) { mutableFloatStateOf(0f) }
@@ -867,6 +891,9 @@ private fun MediaViewer(
                             Icon(Icons.Default.ArrowBack, null, tint = Color.White)
                         }
                         Text(item.name, Modifier.weight(1f), color = Color.White, maxLines = 1)
+                        IconButton(onClick = { showDetails = true }) {
+                            Icon(Icons.Default.Info, "详情", tint = Color.White)
+                        }
                         IconButton(onClick = { onShare(item) }) {
                             Icon(Icons.Default.Share, null, tint = Color.White)
                         }
@@ -887,5 +914,26 @@ private fun MediaViewer(
                 }
             }
         }
+    }
+    if (showDetails) {
+        AlertDialog(
+            onDismissRequest = { showDetails = false },
+            title = { Text("媒体详情") },
+            text = {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(item.name, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Text("完整路径：${item.fullPath}")
+                    Text("文件大小：${String.format(Locale.getDefault(), "%.2f MB", item.size / 1024.0 / 1024.0)}")
+                    Text("媒体类型：${item.mime.ifBlank { "未知" }}")
+                    Text("拍摄/修改时间：${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(item.time))}")
+                    if (item.video) Text("视频时长：${item.duration / 1000 / 60}分${(item.duration / 1000) % 60}秒")
+                    Spacer(Modifier.height(12.dp))
+                    Text("EXIF / 拍摄参数", fontWeight = FontWeight.SemiBold)
+                    Text(exifSummary)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showDetails = false }) { Text("关闭") } }
+        )
     }
 }

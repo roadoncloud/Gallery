@@ -280,6 +280,7 @@ private fun GalleryApp() {
     var protectedPaths by remember { mutableStateOf(emptySet<String>()) }
     var sortMode by remember { mutableStateOf("manual") }
     var themeMode by remember { mutableStateOf("system") }
+    var routeRestored by remember { mutableStateOf(false) }
     LaunchedEffect(settings) {
         val stored = settings ?: return@LaunchedEffect
         recentMoveTargets = stored[GallerySettingKeys.recentMoveTargets].orEmpty().split("\n").filter { it.isNotBlank() }
@@ -289,6 +290,25 @@ private fun GalleryApp() {
         protectedPaths = stored[GallerySettingKeys.protectedPaths] ?: emptySet()
         sortMode = stored[GallerySettingKeys.albumSort] ?: "manual"
         themeMode = stored[GallerySettingKeys.theme] ?: "system"
+        if (!routeRestored) {
+            tab = (stored[GallerySettingKeys.activeTab] ?: 0).coerceIn(0, 1)
+            albumPath = stored[GallerySettingKeys.activeAlbumPath]
+            special = runCatching {
+                SpecialAlbum.valueOf(stored[GallerySettingKeys.activeSpecial] ?: SpecialAlbum.ALL.name)
+            }.getOrDefault(SpecialAlbum.ALL)
+            showAllPhotosFromAlbums = stored[GallerySettingKeys.showAllPhotosFromAlbums] ?: false
+            routeRestored = true
+        }
+    }
+    LaunchedEffect(routeRestored, tab, albumPath, special, showAllPhotosFromAlbums) {
+        if (!routeRestored) return@LaunchedEffect
+        context.gallerySettings.edit { stored ->
+            stored[GallerySettingKeys.activeTab] = tab
+            if (albumPath == null) stored.remove(GallerySettingKeys.activeAlbumPath)
+            else stored[GallerySettingKeys.activeAlbumPath] = albumPath!!
+            stored[GallerySettingKeys.activeSpecial] = special.name
+            stored[GallerySettingKeys.showAllPhotosFromAlbums] = showAllPhotosFromAlbums
+        }
     }
     fun refresh() {
         if (!permission) return

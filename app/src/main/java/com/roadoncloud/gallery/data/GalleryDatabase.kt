@@ -77,7 +77,7 @@ interface MediaIndexDao {
     suspend fun insertAll(items: List<MediaIndexEntity>)
 }
 
-@Database(entities = [AlbumMetadata::class, MediaIndexEntity::class], version = 2, exportSchema = false)
+@Database(entities = [AlbumMetadata::class, MediaIndexEntity::class], version = 3, exportSchema = false)
 abstract class GalleryDatabase : RoomDatabase() {
     abstract fun albumMetadataDao(): AlbumMetadataDao
     abstract fun mediaIndexDao(): MediaIndexDao
@@ -87,8 +87,15 @@ abstract class GalleryDatabase : RoomDatabase() {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(database: SupportSQLiteDatabase) {
                 database.execSQL(
-                    "CREATE TABLE IF NOT EXISTS media_index (uri TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, relativePath TEXT NOT NULL, time INTEGER NOT NULL, video INTEGER NOT NULL, gif INTEGER NOT NULL, size INTEGER NOT NULL, duration INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, mime TEXT NOT NULL, dateModified INTEGER NOT NULL, scanGeneration INTEGER NOT NULL)"
+                    "CREATE TABLE IF NOT EXISTS media_index (uri TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, relativePath TEXT NOT NULL, time INTEGER NOT NULL, video INTEGER NOT NULL, gif INTEGER NOT NULL, size INTEGER NOT NULL, duration INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, mime TEXT NOT NULL)"
                 )
+            }
+        }
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE media_index ADD COLUMN dateModified INTEGER NOT NULL DEFAULT 0")
+                database.execSQL("ALTER TABLE media_index ADD COLUMN scanGeneration INTEGER NOT NULL DEFAULT 0")
             }
         }
 
@@ -100,7 +107,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                     context.applicationContext,
                     GalleryDatabase::class.java,
                     "gallery-local.db"
-                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
             }
     }
 }

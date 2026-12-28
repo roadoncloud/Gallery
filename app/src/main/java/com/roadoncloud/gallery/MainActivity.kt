@@ -904,11 +904,15 @@ private fun AlbumsPage(
                     enabled = target != null && target.third.isNotEmpty() && deleteTargetPath !in protectedPaths && Build.VERSION.SDK_INT >= 30,
                     onClick = {
                         val entries = target?.third.orEmpty()
-                        try {
-                            val request = MediaStore.createTrashRequest(context.contentResolver, entries.map { it.uri }, true)
-                            folderDeleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
-                        } catch (e: Exception) {
-                            folderActionStatus = "无法请求系统回收站权限：${e.message ?: "未知错误"}"
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            try {
+                                val request = MediaStore.createTrashRequest(context.contentResolver, entries.map { it.uri }, true)
+                                folderDeleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
+                            } catch (e: Exception) {
+                                folderActionStatus = "无法请求系统回收站权限：${e.message ?: "未知错误"}"
+                            }
+                        } else {
+                            folderActionStatus = "Android 11 以下版本不支持系统最近删除功能。"
                         }
                     }
                 ) { Text("移入最近删除") }

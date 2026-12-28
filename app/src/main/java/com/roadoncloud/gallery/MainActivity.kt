@@ -200,6 +200,7 @@ private fun GalleryApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by produceState<Preferences?>(null, context) {
+        value = context.gallerySettings.data.first()
         context.gallerySettings.data.collect { value = it }
     }
     var permission by remember { mutableStateOf(hasAnyMediaAccess(context)) }
@@ -625,6 +626,7 @@ private fun Timeline(
 ) {
     val context = LocalContext.current
     val timelineSettings by produceState<Preferences?>(null, context, key) {
+        value = context.gallerySettings.data.first()
         context.gallerySettings.data.collect { value = it }
     }
     var timelineRestored by remember(key) { mutableStateOf(false) }
@@ -911,6 +913,7 @@ private fun AlbumsPage(
         }
     }
     val albumSettings by produceState<Preferences?>(null, context) {
+        value = context.gallerySettings.data.first()
         context.gallerySettings.data.collect { value = it }
     }
     var aliases by remember { mutableStateOf(emptyMap<String, String>()) }

@@ -200,6 +200,8 @@ private fun GalleryApp() {
     var viewerIndex by remember { mutableIntStateOf(-1) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var moveBusy by remember { mutableStateOf(false) }
+    var moveProgress by remember { mutableFloatStateOf(0f) }
+    var moveProgressText by remember { mutableStateOf("") }
     var moveMessage by remember { mutableStateOf("") }
     var legacyDeleteActions by remember { mutableStateOf(emptyList<android.content.IntentSender>()) }
     var nextLegacyDeleteAction by remember { mutableStateOf<android.content.IntentSender?>(null) }
@@ -407,10 +409,14 @@ private fun GalleryApp() {
             recentFolders = recentMoveTargets,
             busy = moveBusy,
             message = moveMessage,
+            progress = moveProgress,
+            progressText = moveProgressText,
             onDismiss = { if (!moveBusy) showMoveDialog = false },
             onMove = { target ->
                 if (!moveBusy && selectedEntries.isNotEmpty()) scope.launch {
                     moveBusy = true
+                    moveProgress = 0f
+                    moveProgressText = "准备移动 ${selectedEntries.size} 项"
                     var movedCount = 0
                     var partialCount = 0
                     var failedCount = 0
@@ -418,7 +424,8 @@ private fun GalleryApp() {
                     val partialSources = mutableListOf<Uri>()
                     val legacyActions = mutableListOf<android.content.IntentSender>()
                     val transaction = MediaMoveTransaction(context)
-                    selectedEntries.forEach { entry ->
+                    selectedEntries.forEachIndexed { index, entry ->
+                        moveProgressText = "正在移动 ${index + 1}/${selectedEntries.size}：${entry.name}"
                         when (val outcome = transaction.move(entry.uri, entry.name, entry.mime, target)) {
                             is MoveOutcome.Moved -> movedCount++
                             is MoveOutcome.Partial -> {
@@ -429,7 +436,9 @@ private fun GalleryApp() {
                             }
                             is MoveOutcome.Failed -> { failedCount++; keepSelected += entry.uri }
                         }
+                        moveProgress = (index + 1).toFloat() / selectedEntries.size.coerceAtLeast(1)
                     }
+                    moveProgressText = "处理完成，正在整理媒体索引。"
                     recentMoveTargets = (listOf(target.trim().trim('/') + "/") + recentMoveTargets).distinct().take(8)
                     prefs.edit().putString("recent_move_targets", recentMoveTargets.joinToString("\n")).apply()
                     refresh()
@@ -483,6 +492,8 @@ private fun MoveTargetDialog(
     recentFolders: List<String>,
     busy: Boolean,
     message: String,
+    progress: Float,
+    progressText: String,
     onDismiss: () -> Unit,
     onMove: (String) -> Unit
 ) {
@@ -546,8 +557,8 @@ private fun MoveTargetDialog(
                     Text(message, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
                 }
                 if (busy) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 10.dp))
-                    Text("正在逐项移动，请勿关闭应用。", style = MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator(progress = progress.coerceIn(0f, 1f), modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+                    Text(progressText.ifBlank { "正在逐项移动，请勿关闭应用。" }, style = MaterialTheme.typography.bodySmall)
                 }
             }
         },

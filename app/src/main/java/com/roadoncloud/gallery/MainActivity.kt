@@ -361,19 +361,19 @@ private fun Timeline(
                 if (level == TimelineLevel.DAY) {
                     val folders = entries.groupBy { it.relativePath }.toSortedMap()
                     folders.forEach { (path, folderItems) ->
-                        item(key = "folder_$period_$path") {
+                        item(key = "folder_${period}_${path}") {
                             Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Folder, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                                 Text(path.trimEnd('/').ifBlank { "根目录" }, Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.labelLarge, maxLines = 1)
                                 Text("${folderItems.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        items(folderItems.chunked(columns), key = { row -> "row_$period_$path_${row.first().uri}" }) { row ->
+                        items(folderItems.chunked(columns), key = { row -> "row_${period}_${path}_${row.first().uri}" }) { row ->
                             MediaGridRow(row, columns, selected, onSelect, onOpen)
                         }
                     }
                 } else {
-                    items(entries.chunked(columns), key = { row -> "row_$period_${row.first().uri}" }) { row ->
+                    items(entries.chunked(columns), key = { row -> "row_${period}_${row.first().uri}" }) { row ->
                         MediaGridRow(row, columns, selected, onSelect, onOpen)
                     }
                 }

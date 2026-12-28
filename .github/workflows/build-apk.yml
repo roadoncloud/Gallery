@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       build_apk:
-        description: "最终交付时是否生成 APK"
+        description: "生成可安装 Debug APK"
         required: false
-        default: false
+        default: true
         type: boolean
 
 concurrency:
@@ -46,13 +46,12 @@ jobs:
         run: ./gradlew :app:compileDebugKotlin
 
       - name: Assemble debug APK
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_apk }}
         run: ./gradlew :app:assembleDebug
 
       - name: Upload debug APK
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_apk }}
         uses: actions/upload-artifact@v4
         with:
           name: gallery-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14

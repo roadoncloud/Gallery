@@ -901,15 +901,42 @@ private fun AlbumsPage(
             if (oldPath != null && newName.isNotBlank()) {
                 val parent = oldPath.trimEnd('/').substringBeforeLast('/', "")
                 val newPath = if (parent.isBlank()) "$newName/" else "$parent/$newName/"
-                var success = 0
+                val movedEntries = mutableListOf<MediaEntry>()
                 var failed = 0
                 pendingRenameEntries.forEach { entry ->
                     try {
                         val values = ContentValues().apply { put(MediaStore.MediaColumns.RELATIVE_PATH, newPath) }
-                        if (context.contentResolver.update(entry.uri, values, null, null) > 0) success++ else failed++
-                    } catch (_: Exception) { failed++ }
+                        if (context.contentResolver.update(entry.uri, values, null, null) > 0) {
+                            movedEntries += entry
+                        } else {
+                            failed++
+                        }
+                    } catch (_: Exception) {
+                        failed++
+                    }
                 }
-                renameStatus = "已移动 $success 项，失败 $failed 项。"
+                if (failed == 0) {
+                    renameStatus = "已重命名文件夹，成功更新 ${movedEntries.size} 项。"
+                } else {
+                    var rollbackFailed = 0
+                    movedEntries.asReversed().forEach { entry ->
+                        try {
+                            val rollback = ContentValues().apply {
+                                put(MediaStore.MediaColumns.RELATIVE_PATH, oldPath)
+                            }
+                            if (context.contentResolver.update(entry.uri, rollback, null, null) <= 0) {
+                                rollbackFailed++
+                            }
+                        } catch (_: Exception) {
+                            rollbackFailed++
+                        }
+                    }
+                    renameStatus = if (rollbackFailed == 0) {
+                        "重命名失败，已回滚 ${movedEntries.size} 项；另有 $failed 项未修改。"
+                    } else {
+                        "重命名部分失败：${movedEntries.size - rollbackFailed} 项已回滚，$rollbackFailed 项回滚失败，$failed 项未修改。请检查文件夹。"
+                    }
+                }
                 onFolderChanged()
             }
         } else {

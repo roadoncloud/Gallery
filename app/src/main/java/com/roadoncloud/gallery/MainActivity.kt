@@ -202,6 +202,7 @@ private fun GalleryApp() {
     var moveBusy by remember { mutableStateOf(false) }
     var moveMessage by remember { mutableStateOf("") }
     var legacyDeleteActions by remember { mutableStateOf(emptyList<android.content.IntentSender>()) }
+    var nextLegacyDeleteAction by remember { mutableStateOf<android.content.IntentSender?>(null) }
     var recentMoveTargets by remember { mutableStateOf(prefs.getString("recent_move_targets", "").orEmpty().split("\n").filter { it.isNotBlank() }) }
     var albumGrid by remember { mutableIntStateOf(prefs.getInt("album_grid", 3).coerceIn(2, 4)) }
     var albumListMode by remember { mutableStateOf(prefs.getBoolean("album_list", false)) }
@@ -228,18 +229,27 @@ private fun GalleryApp() {
         selected = emptySet()
     }
     val legacyDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK && legacyDeleteActions.isNotEmpty()) {
-            val nextAction = legacyDeleteActions.first()
-            legacyDeleteActions = legacyDeleteActions.drop(1)
-            try {
-                legacyDeleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(nextAction).build())
-            } catch (_: Exception) {
-                legacyDeleteActions = emptyList()
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            if (legacyDeleteActions.isNotEmpty()) {
+                nextLegacyDeleteAction = legacyDeleteActions.first()
+                legacyDeleteActions = legacyDeleteActions.drop(1)
+            } else {
+                selected = emptySet()
                 refresh()
             }
         } else {
             legacyDeleteActions = emptyList()
-            if (result.resultCode == android.app.Activity.RESULT_OK) selected = emptySet()
+            nextLegacyDeleteAction = null
+            refresh()
+        }
+    }
+    LaunchedEffect(nextLegacyDeleteAction) {
+        val action = nextLegacyDeleteAction ?: return@LaunchedEffect
+        nextLegacyDeleteAction = null
+        try {
+            legacyDeleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(action).build())
+        } catch (_: Exception) {
+            legacyDeleteActions = emptyList()
             refresh()
         }
     }
@@ -437,12 +447,7 @@ private fun GalleryApp() {
                     } else if (legacyActions.isNotEmpty()) {
                         showMoveDialog = false
                         legacyDeleteActions = legacyActions.drop(1)
-                        try {
-                            legacyDeleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(legacyActions.first()).build())
-                        } catch (_: Exception) {
-                            legacyDeleteActions = emptyList()
-                            moveMessage = "目标副本已校验，但 Android 10 删除授权未能启动；原文件仍保留。"
-                        }
+                        nextLegacyDeleteAction = legacyActions.first()
                     } else if (keepSelected.isEmpty()) {
                         showMoveDialog = false
                     }

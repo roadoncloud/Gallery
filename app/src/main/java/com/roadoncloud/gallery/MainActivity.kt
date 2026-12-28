@@ -71,7 +71,6 @@ import androidx.work.WorkManager
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.ExistingWorkPolicy
 import androidx.work.workDataOf
-import androidx.work.getWorkInfoByIdFlow
 import java.util.UUID
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
@@ -435,8 +434,12 @@ private fun GalleryApp() {
     }
     LaunchedEffect(activeMoveWorkId) {
         val workId = activeMoveWorkId ?: return@LaunchedEffect
-        WorkManager.getInstance(context).getWorkInfoByIdFlow(workId).collect { info ->
-            if (info == null) return@collect
+        while (true) {
+            val info = runCatching {
+                withContext(Dispatchers.IO) {
+                    WorkManager.getInstance(context).getWorkInfoById(workId).get()
+                }
+            }.getOrNull() ?: break
             val completed = info.progress.getInt("completed", 0)
             val total = info.progress.getInt("total", 0)
             if (total > 0) {
@@ -458,7 +461,9 @@ private fun GalleryApp() {
                 }
                 activeMoveWorkId = null
                 refresh()
+                break
             }
+            delay(400L)
         }
     }
 

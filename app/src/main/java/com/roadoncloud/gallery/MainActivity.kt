@@ -1241,6 +1241,15 @@ private fun AlbumsPage(
                             Text(folder.displayName, maxLines = 1)
                             Text("用户创建的本地目录", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        IconButton(onClick = {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(folder.documentUri), android.provider.DocumentsContract.Document.MIME_TYPE_DIR)
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                                android.widget.Toast.makeText(context, "当前设备没有可打开此目录的文件管理器。", android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        }) { Icon(Icons.Default.FolderOpen, "打开自建文件夹") }
                         IconButton(onClick = { customFolderRenameTarget = folder; customFolderRenameDraft = folder.displayName }) { Icon(Icons.Default.Edit, "重命名自建文件夹") }
                         IconButton(onClick = { customFolderDeleteTarget = folder }) { Icon(Icons.Default.DeleteOutline, "删除自建文件夹") }
                     }

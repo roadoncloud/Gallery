@@ -63,6 +63,7 @@ import com.roadoncloud.gallery.data.GallerySettingKeys
 import com.roadoncloud.gallery.data.GalleryDatabase
 import com.roadoncloud.gallery.data.AlbumMetadata
 import com.roadoncloud.gallery.data.MediaIndexEntity
+import com.roadoncloud.gallery.data.CustomFolderEntity
 import com.roadoncloud.gallery.data.MoveJobEntity
 import com.roadoncloud.gallery.data.MoveJobItemEntity
 import com.roadoncloud.gallery.data.MediaMoveWorker
@@ -1020,7 +1021,12 @@ private fun AlbumsPage(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val albumDao = remember(context) { GalleryDatabase.get(context).albumMetadataDao() }
+    val customFolderDao = remember(context) { GalleryDatabase.get(context).customFolderDao() }
     val albumMetadata by albumDao.observeAll().collectAsState(initial = emptyList())
+    val customFolders by customFolderDao.observeAll().collectAsState(initial = emptyList())
+    var customFolderRenameTarget by remember { mutableStateOf<CustomFolderEntity?>(null) }
+    var customFolderRenameDraft by remember { mutableStateOf("") }
+    var customFolderDeleteTarget by remember { mutableStateOf<CustomFolderEntity?>(null) }
     var showSort by remember { mutableStateOf(false) }
     var showProtection by remember { mutableStateOf(false) }
     var showCreateFolder by remember { mutableStateOf(false) }
@@ -1043,7 +1049,12 @@ private fun AlbumsPage(
                         context.contentResolver, treeUri,
                         android.provider.DocumentsContract.Document.MIME_TYPE_DIR, name
                     )
-                    folderActionStatus = if (created != null) "文件夹已创建。请向其中添加媒体后刷新相册。" else "创建失败，请检查所选位置是否支持新建目录。"
+                    if (created != null) {
+                        scope.launch { customFolderDao.upsert(CustomFolderEntity(created.toString(), treeUri.toString(), name)) }
+                        folderActionStatus = "文件夹已创建并保存到本地列表。"
+                    } else {
+                        folderActionStatus = "创建失败，请检查所选位置是否支持新建目录。"
+                    }
                 } else folderActionStatus = "文件夹名称不能为空，也不能包含路径分隔符。"
             } catch (e: Exception) {
                 folderActionStatus = "创建失败：${e.message ?: "无法访问所选位置"}"
@@ -1215,6 +1226,20 @@ private fun AlbumsPage(
             IconButton(onClick = { onListMode(!listMode) }) { Icon(if (listMode) Icons.Default.GridView else Icons.Default.ViewList, "切换布局") }
         }
         LazyColumn(contentPadding = PaddingValues(bottom = 18.dp)) {
+            if (customFolders.isNotEmpty()) {
+                item { Text("自建文件夹", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp), fontWeight = FontWeight.SemiBold) }
+                items(customFolders, key = { "custom_" + it.documentUri }) { folder ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Folder, null, Modifier.padding(horizontal = 8.dp), tint = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f)) {
+                            Text(folder.displayName, maxLines = 1)
+                            Text("用户创建的本地目录", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = { customFolderRenameTarget = folder; customFolderRenameDraft = folder.displayName }) { Icon(Icons.Default.Edit, "重命名自建文件夹") }
+                        IconButton(onClick = { customFolderDeleteTarget = folder }) { Icon(Icons.Default.DeleteOutline, "删除自建文件夹") }
+                    }
+                }
+            }
             if (top.isNotEmpty()) {
                 if (listMode) items(top, key = { "p_${it.first}" }) { AlbumRow(it, true, onOpen, onPin, { path ->
                     renamePath = path
@@ -1287,6 +1312,58 @@ private fun AlbumsPage(
             },
             dismissButton = { TextButton(onClick = { renamePath = null }) { Text("取消") } }
         )
+    }
+    if (customFolderRenameTarget != null) AlertDialog(
+        onDismissRequest = { customFolderRenameTarget = null },
+        title = { Text("重命名自建文件夹") },
+        text = { OutlinedTextField(value = customFolderRenameDraft, onValueChange = { customFolderRenameDraft = it }, singleLine = true, label = { Text("新名称") }) },
+        confirmButton = {
+            TextButton(enabled = customFolderRenameDraft.isNotBlank(), onClick = {
+                val target = customFolderRenameTarget
+                if (target != null) scope.launch {
+                    try {
+                        val renamed = android.provider.DocumentsContract.renameDocument(context.contentResolver, Uri.parse(target.documentUri), customFolderRenameDraft.trim())
+                        if (renamed != null) {
+                            customFolderDao.upsert(CustomFolderEntity(renamed.toString(), target.treeUri, customFolderRenameDraft.trim(), target.createdAt))
+                            customFolderDao.delete(target.documentUri)
+                        } else folderActionStatus = "系统文件提供方未能重命名该目录。"
+                    } catch (error: Exception) { folderActionStatus = "重命名失败：" + (error.message ?: "无法访问目录") }
+                }
+                customFolderRenameTarget = null
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = { customFolderRenameTarget = null }) { Text("取消") } }
+    )
+    if (customFolderDeleteTarget != null) AlertDialog(
+        onDismissRequest = { customFolderDeleteTarget = null },
+        title = { Text("删除自建文件夹") },
+        text = { Text("为避免误删媒体，只允许删除空文件夹。请先在文件管理器中移走其中的文件。") },
+        confirmButton = {
+            TextButton(onClick = {
+                val target = customFolderDeleteTarget
+                if (target != null) scope.launch {
+                    try {
+                        val tree = Uri.parse(target.treeUri)
+                        val document = Uri.parse(target.documentUri)
+                        val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, android.provider.DocumentsContract.getDocumentId(document))
+                        val hasChildren = context.contentResolver.query(children, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)?.use { it.moveToFirst() } ?: true
+                        if (hasChildren) {
+                            folderActionStatus = "该目录非空或无法确认是否为空，已阻止删除。"
+                        } else if (android.provider.DocumentsContract.deleteDocument(context.contentResolver, document)) {
+                            customFolderDao.delete(target.documentUri)
+                            folderActionStatus = "空文件夹已删除。"
+                        } else folderActionStatus = "系统文件提供方未能删除该目录。"
+                    } catch (error: Exception) { folderActionStatus = "删除失败：" + (error.message ?: "无法访问目录") }
+                }
+                customFolderDeleteTarget = null
+            }) { Text("删除空文件夹") }
+        },
+        dismissButton = { TextButton(onClick = { customFolderDeleteTarget = null }) { Text("取消") } }
+    )
+    if (folderActionStatus.isNotBlank() && !showCreateFolder) {
+        LaunchedEffect(folderActionStatus) {
+            android.widget.Toast.makeText(context, folderActionStatus, android.widget.Toast.LENGTH_LONG).show()
+        }
     }
     if (showCreateFolder) AlertDialog(
         onDismissRequest = { showCreateFolder = false; folderActionStatus = "" },

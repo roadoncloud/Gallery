@@ -823,7 +823,7 @@ private fun AlbumsPage(
             else items(normal.chunked(grid)) { row -> AlbumCoverRow(row, grid, onOpen, onPin, pinned, { path ->
                 renamePath = path
                 aliasDraft = aliases[path].orEmpty()
-            }, { path -> coverTargetPath = path }, { path, direction -> moveAlbum(path, direction) }, covers) }
+            }, { path -> coverTargetPath = path }, { path -> deleteTargetPath = path }, { path, direction -> moveAlbum(path, direction) }, covers) }
             item {
                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { onTheme("light") }) { Text("浅色") }

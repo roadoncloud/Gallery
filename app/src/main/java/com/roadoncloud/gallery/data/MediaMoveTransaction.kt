@@ -17,6 +17,7 @@ sealed interface MoveOutcome {
     data class Moved(val destination: Uri, val finalName: String, val bytes: Long) : MoveOutcome
     data class Partial(val destination: Uri, val source: Uri, val message: String, val userAction: android.content.IntentSender? = null) : MoveOutcome
     data class Failed(val message: String) : MoveOutcome
+    data class Skipped(val message: String) : MoveOutcome
 }
 
 /**
@@ -38,6 +39,10 @@ class MediaMoveTransaction(private val context: Context) {
         val cleanPath = normalizeRelativePath(targetRelativePath)
             ?: return@withContext MoveOutcome.Failed("目标路径无效")
         try {
+            val sourcePath = queryRelativePath(source)
+            if (sourcePath != null && normalizeRelativePath(sourcePath) == cleanPath) {
+                return@withContext MoveOutcome.Skipped("文件已位于目标文件夹")
+            }
             val expected = querySize(source)
             if (expected < 0L) return@withContext MoveOutcome.Failed("无法读取源文件大小，已取消移动")
             val available = StatFs(Environment.getExternalStorageDirectory().absolutePath).availableBytes
@@ -103,6 +108,19 @@ class MediaMoveTransaction(private val context: Context) {
             }
         } catch (error: Exception) {
             MoveOutcome.Failed(error.message ?: "移动失败，源文件未主动删除")
+        }
+    }
+
+    private fun queryRelativePath(uri: Uri): String? {
+        return try {
+            resolver.query(uri, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    if (index >= 0) cursor.getString(index) else null
+                } else null
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

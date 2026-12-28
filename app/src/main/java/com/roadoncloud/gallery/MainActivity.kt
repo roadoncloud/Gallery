@@ -618,9 +618,19 @@ private fun Timeline(
         if (media.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("没有找到媒体") }
         else LazyColumn(
             state = listState, modifier = Modifier.fillMaxSize().pointerInput(key) {
+                var accumulatedZoom = 1f
                 detectTransformGestures { _, _, zoom, _ ->
-                    if (zoom < 0.96f) columns = gridStops.firstOrNull { it > columns } ?: 12
-                    else if (zoom > 1.04f) columns = gridStops.lastOrNull { it < columns } ?: 3
+                    accumulatedZoom *= zoom
+                    when {
+                        accumulatedZoom < 0.78f -> {
+                            columns = gridStops.firstOrNull { it > columns } ?: 12
+                            accumulatedZoom = 1f
+                        }
+                        accumulatedZoom > 1.28f -> {
+                            columns = gridStops.lastOrNull { it < columns } ?: 3
+                            accumulatedZoom = 1f
+                        }
+                    }
                 }
             },
             contentPadding = PaddingValues(start = 2.dp, end = 22.dp, bottom = 18.dp)

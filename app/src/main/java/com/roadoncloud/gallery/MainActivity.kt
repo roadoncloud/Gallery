@@ -71,7 +71,6 @@ import androidx.work.WorkManager
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.ExistingWorkPolicy
 import androidx.work.workDataOf
-import androidx.work.getWorkInfosByTagFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import androidx.datastore.preferences.core.edit
@@ -381,11 +380,6 @@ private fun GalleryApp() {
             }
         } else {
             moveMessage = "系统未授予移动权限，文件未修改。"
-        }
-    }
-    LaunchedEffect(context) {
-        WorkManager.getInstance(context).getWorkInfosByTagFlow("gallery-media-move").collect { infos ->
-            if (infos.any { it.state.isFinished }) refresh()
         }
     }
     val legacyDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->

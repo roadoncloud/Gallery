@@ -350,7 +350,8 @@ private fun GalleryApp() {
     val trashLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
         refresh()
         selected = emptySet()
-    }    val moveWriteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+    }
+    val moveWriteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val target = pendingMoveTarget
         val entries = pendingMoveEntries
         pendingMoveTarget = null

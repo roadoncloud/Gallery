@@ -965,7 +965,7 @@ private fun Timeline(
                     }
                 } else {
                     items(entries.chunked(columns), key = { row -> "row_${period}_${row.first().uri}" }) { row ->
-                        MediaGridRow(row, columns, selected, onSelect, onOpen)
+                        MediaGridRow(row, columns, selected, onSelect, onOpen, pauseThumbnails)
                     }
                 }
             }

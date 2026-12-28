@@ -204,6 +204,7 @@ private fun GalleryApp() {
     var albumGrid by remember { mutableIntStateOf(prefs.getInt("album_grid", 3).coerceIn(2, 4)) }
     var albumListMode by remember { mutableStateOf(prefs.getBoolean("album_list", false)) }
     var pinned by remember { mutableStateOf(prefs.getStringSet("pinned", emptySet())?.toSet() ?: emptySet()) }
+    var protectedPaths by remember { mutableStateOf(prefs.getStringSet("protected_paths", emptySet())?.toSet() ?: emptySet()) }
     var sortMode by remember { mutableStateOf(prefs.getString("album_sort", "manual") ?: "manual") }
     var themeMode by remember { mutableStateOf(prefs.getString("theme", "system") ?: "system") }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -334,14 +335,19 @@ private fun GalleryApp() {
                     grid = albumGrid, onGrid = { albumGrid = it; prefs.edit().putInt("album_grid", it).apply() },
                     listMode = albumListMode, onListMode = { albumListMode = it; prefs.edit().putBoolean("album_list", it).apply() },
                     sort = sortMode, onSort = { sortMode = it; prefs.edit().putString("album_sort", it).apply() },
-                    onTheme = { themeMode = it; prefs.edit().putString("theme", it).apply() }
+                    onTheme = { themeMode = it; prefs.edit().putString("theme", it).apply() },
+                    protectedPaths = protectedPaths,
+                    onProtectionChange = { path, protect ->
+                        protectedPaths = if (protect) protectedPaths + path else protectedPaths - path
+                        prefs.edit().putStringSet("protected_paths", protectedPaths).apply()
+                    }
                 )
             }
         }
     }
 
     if (showMoveDialog) {
-        val selectedEntries = media.filter { selected.contains(it.uri) }
+        val selectedEntries = media.filter { selected.contains(it.uri) && it.relativePath !in protectedPaths }
         MoveTargetDialog(
             folders = media.map { it.relativePath }.filter { it.isNotBlank() }.distinct().sorted(),
             recentFolders = recentMoveTargets,
@@ -643,9 +649,11 @@ private fun AlbumsPage(
     pinned: Set<String>, onPin: (String) -> Unit, onOpen: (String) -> Unit,
     onSpecial: (SpecialAlbum) -> Unit, grid: Int, onGrid: (Int) -> Unit,
     listMode: Boolean, onListMode: (Boolean) -> Unit, sort: String, onSort: (String) -> Unit,
-    onTheme: (String) -> Unit
+    onTheme: (String) -> Unit,
+    protectedPaths: Set<String>, onProtectionChange: (String, Boolean) -> Unit
 ) {
     var showSort by remember { mutableStateOf(false) }
+    var showProtection by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("gallery_v14", Context.MODE_PRIVATE) }
     var aliases by remember {
@@ -724,6 +732,7 @@ private fun AlbumsPage(
         OutlinedTextField(search, onSearch, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), placeholder = { Text("搜索相册、文件夹或文件名") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, shape = RoundedCornerShape(28.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("置顶相册", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            IconButton(onClick = { showProtection = true }) { Icon(Icons.Default.Shield, "文件夹保护") }
             IconButton(onClick = { showSort = true }) { Icon(Icons.Default.Sort, "排序") }
             IconButton(onClick = { onListMode(!listMode) }) { Icon(if (listMode) Icons.Default.GridView else Icons.Default.ViewList, "切换布局") }
         }
@@ -816,6 +825,38 @@ private fun AlbumsPage(
             confirmButton = { TextButton(onClick = { coverTargetPath = null }) { Text("关闭") } }
         )
     }
+    if (showProtection) AlertDialog(
+        onDismissRequest = { showProtection = false },
+        title = { Text("文件夹白名单保护") },
+        text = {
+            Column {
+                Text("勾选后，该文件夹中的媒体不会参与批量移动或批量移入回收站。保护仅作用于本应用的批量操作，不会修改系统文件权限。", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(10.dp))
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(albums, key = { it.first }) { album ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                onProtectionChange(album.first, album.first !in protectedPaths)
+                            }.padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = album.first in protectedPaths,
+                                onCheckedChange = { onProtectionChange(album.first, it) }
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(album.second, maxLines = 1)
+                                Text(album.first, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                            }
+                            Text("${album.third.size}", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    if (albums.isEmpty()) item { Text("当前没有可保护的文件夹。", Modifier.padding(12.dp)) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showProtection = false }) { Text("完成") } }
+    )
     if (showSort) AlertDialog(
         onDismissRequest = { showSort = false }, title = { Text("相册排序") },
         text = { Column {

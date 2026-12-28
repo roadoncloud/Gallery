@@ -10,6 +10,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Upsert
+import androidx.room.ForeignKey
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.migration.Migration
@@ -81,10 +83,59 @@ interface MediaIndexDao {
     suspend fun insertAll(items: List<MediaIndexEntity>)
 }
 
-@Database(entities = [AlbumMetadata::class, MediaIndexEntity::class], version = 3, exportSchema = false)
+
+@Entity(tableName = "move_jobs")
+data class MoveJobEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val targetPath: String,
+    val total: Int,
+    val completed: Int = 0,
+    val succeeded: Int = 0,
+    val failed: Int = 0,
+    val status: String = "queued",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "move_job_items",
+    foreignKeys = [ForeignKey(entity = MoveJobEntity::class, parentColumns = ["id"], childColumns = ["jobId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("jobId")]
+)
+data class MoveJobItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val jobId: Long,
+    val uri: String,
+    val displayName: String,
+    val mimeType: String,
+    val status: String = "queued"
+)
+
+@Dao
+interface MoveJobDao {
+    @androidx.room.Insert
+    suspend fun createJob(job: MoveJobEntity): Long
+
+    @androidx.room.Insert
+    suspend fun insertItems(items: List<MoveJobItemEntity>)
+
+    @Query("SELECT * FROM move_job_items WHERE jobId = :jobId ORDER BY id ASC")
+    suspend fun getItems(jobId: Long): List<MoveJobItemEntity>
+
+    @Query("UPDATE move_job_items SET status = :status WHERE id = :itemId")
+    suspend fun updateItem(itemId: Long, status: String)
+
+    @Query("UPDATE move_jobs SET completed = :completed, succeeded = :succeeded, failed = :failed, status = :status WHERE id = :jobId")
+    suspend fun updateProgress(jobId: Long, completed: Int, succeeded: Int, failed: Int, status: String)
+
+    @Query("SELECT * FROM move_jobs WHERE id = :jobId LIMIT 1")
+    suspend fun getJob(jobId: Long): MoveJobEntity?
+}
+
+@Database(entities = [AlbumMetadata::class, MediaIndexEntity::class, MoveJobEntity::class, MoveJobItemEntity::class], version = 4, exportSchema = false)
 abstract class GalleryDatabase : RoomDatabase() {
     abstract fun albumMetadataDao(): AlbumMetadataDao
     abstract fun mediaIndexDao(): MediaIndexDao
+    abstract fun moveJobDao(): MoveJobDao
 
     companion object {
 
@@ -103,6 +154,14 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("CREATE TABLE IF NOT EXISTS move_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, targetPath TEXT NOT NULL, total INTEGER NOT NULL, completed INTEGER NOT NULL, succeeded INTEGER NOT NULL, failed INTEGER NOT NULL, status TEXT NOT NULL, createdAt INTEGER NOT NULL)")
+                database.execSQL("CREATE TABLE IF NOT EXISTS move_job_items (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, jobId INTEGER NOT NULL, uri TEXT NOT NULL, displayName TEXT NOT NULL, mimeType TEXT NOT NULL, status TEXT NOT NULL, FOREIGN KEY(jobId) REFERENCES move_jobs(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_move_job_items_jobId ON move_job_items(jobId)")
+            }
+        }
+
         @Volatile private var instance: GalleryDatabase? = null
 
         fun get(context: Context): GalleryDatabase =
@@ -111,7 +170,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                     context.applicationContext,
                     GalleryDatabase::class.java,
                     "gallery-local.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
             }
     }
 }

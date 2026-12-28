@@ -951,11 +951,15 @@ private fun AlbumsPage(
                                 renameStatus = "目标文件夹已存在，请更换名称。"
                             } else {
                                 pendingRenameEntries = albums.firstOrNull { it.first == oldPath }?.third.orEmpty()
-                                try {
-                                    val request = MediaStore.createWriteRequest(context.contentResolver, pendingRenameEntries.map { it.uri })
-                                    folderRenameLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
-                                } catch (_: Exception) {
-                                    renameStatus = "无法发起系统授权请求，原文件未修改。"
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    try {
+                                        val request = MediaStore.createWriteRequest(context.contentResolver, pendingRenameEntries.map { it.uri })
+                                        folderRenameLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
+                                    } catch (_: Exception) {
+                                        renameStatus = "无法发起系统授权请求，原文件未修改。"
+                                    }
+                                } else {
+                                    renameStatus = "Android 11 以下版本不支持此文件夹重命名授权方式。"
                                 }
                             }
                         }

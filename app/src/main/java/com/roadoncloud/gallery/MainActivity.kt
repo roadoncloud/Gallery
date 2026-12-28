@@ -59,6 +59,9 @@ import com.roadoncloud.gallery.data.MediaMoveTransaction
 import com.roadoncloud.gallery.data.MoveOutcome
 import com.roadoncloud.gallery.data.gallerySettings
 import com.roadoncloud.gallery.data.GallerySettingKeys
+import com.roadoncloud.gallery.data.GalleryDatabase
+import com.roadoncloud.gallery.data.AlbumMetadata
+import kotlinx.coroutines.flow.first
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.Preferences
@@ -842,6 +845,9 @@ private fun AlbumsPage(
     onFolderChanged: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val albumDao = remember(context) { GalleryDatabase.get(context).albumMetadataDao() }
+    val albumMetadata by albumDao.observeAll().collectAsState(initial = emptyList())
     var showSort by remember { mutableStateOf(false) }
     var showProtection by remember { mutableStateOf(false) }
     var showCreateFolder by remember { mutableStateOf(false) }
@@ -899,40 +905,33 @@ private fun AlbumsPage(
         }
     }
     val albumSettings by context.gallerySettings.data.collectAsState(initial = null)
-    var aliases by remember {
-        mutableStateOf(runCatching {
-            val json = JSONObject("{}")
-            buildMap {
-                val keys = json.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    put(key, json.optString(key))
-                }
-            }
-        }.getOrDefault(emptyMap()))
-    }
+    var aliases by remember { mutableStateOf(emptyMap<String, String>()) }
     var renamePath by remember { mutableStateOf<String?>(null) }
     var aliasDraft by remember { mutableStateOf("") }
     var coverTargetPath by remember { mutableStateOf<String?>(null) }
     var manualOrder by remember { mutableStateOf(emptyList<String>()) }
-    var covers by remember {
-        mutableStateOf(runCatching {
-            val json = JSONObject("{}")
-            buildMap {
-                val keys = json.keys()
-                while (keys.hasNext()) { val key = keys.next(); put(key, json.optString(key)) }
-            }
-        }.getOrDefault(emptyMap()))
+    var covers by remember { mutableStateOf(emptyMap<String, String>()) }
+    LaunchedEffect(albumMetadata) {
+        aliases = albumMetadata.filter { it.alias.isNotBlank() }.associate { it.path to it.alias }
+        covers = albumMetadata.filter { it.coverUri.isNotBlank() }.associate { it.path to it.coverUri }
+        manualOrder = albumMetadata.filter { it.manualOrder != Int.MAX_VALUE }.sortedBy { it.manualOrder }.map { it.path }
     }
     LaunchedEffect(albumSettings) {
         val stored = albumSettings ?: return@LaunchedEffect
-        fun decodeMap(raw: String): Map<String, String> = runCatching {
-            val json = JSONObject(raw)
-            buildMap { val keys = json.keys(); while (keys.hasNext()) { val key = keys.next(); put(key, json.optString(key)) } }
-        }.getOrDefault(emptyMap())
-        aliases = decodeMap(stored[GallerySettingKeys.albumAliases] ?: "{}")
-        covers = decodeMap(stored[GallerySettingKeys.albumCovers] ?: "{}")
-        manualOrder = stored[GallerySettingKeys.albumManualOrder].orEmpty().split("\n").filter { it.isNotBlank() }
+        val existing = albumDao.observeAll().first()
+        if (existing.isEmpty()) {
+            fun decodeMap(raw: String): Map<String, String> = runCatching {
+                val json = JSONObject(raw)
+                buildMap { val keys = json.keys(); while (keys.hasNext()) { val key = keys.next(); put(key, json.optString(key)) } }
+            }.getOrDefault(emptyMap())
+            val oldAliases = decodeMap(stored[GallerySettingKeys.albumAliases] ?: "{}")
+            val oldCovers = decodeMap(stored[GallerySettingKeys.albumCovers] ?: "{}")
+            val oldOrder = stored[GallerySettingKeys.albumManualOrder].orEmpty().split("\n").filter { it.isNotBlank() }
+            val paths = (oldAliases.keys + oldCovers.keys + oldOrder).distinct()
+            if (paths.isNotEmpty()) albumDao.upsertAll(paths.map { path ->
+                AlbumMetadata(path, oldAliases[path].orEmpty(), oldCovers[path].orEmpty(), oldOrder.indexOf(path).let { if (it < 0) Int.MAX_VALUE else it })
+            })
+        }
     }
     fun saveAlias(path: String, alias: String) {
         val updated = aliases.toMutableMap()
@@ -940,7 +939,10 @@ private fun AlbumsPage(
         aliases = updated
         val json = JSONObject()
         updated.forEach { (key, value) -> json.put(key, value) }
-        scope.launch { context.gallerySettings.edit { it[GallerySettingKeys.albumAliases] = json.toString() } }
+        scope.launch {
+            val existing = albumDao.find(path) ?: AlbumMetadata(path)
+            albumDao.upsert(existing.copy(alias = updated[path].orEmpty()))
+        }
     }
     fun saveCover(path: String, uri: String) {
         val updated = covers.toMutableMap()
@@ -948,7 +950,10 @@ private fun AlbumsPage(
         covers = updated
         val json = JSONObject()
         updated.forEach { (key, value) -> json.put(key, value) }
-        scope.launch { context.gallerySettings.edit { it[GallerySettingKeys.albumCovers] = json.toString() } }
+        scope.launch {
+            val existing = albumDao.find(path) ?: AlbumMetadata(path)
+            albumDao.upsert(existing.copy(coverUri = uri))
+        }
     }
     fun moveAlbum(path: String, direction: Int) {
         val ranks = manualOrder.withIndex().associate { it.value to it.index }
@@ -959,7 +964,12 @@ private fun AlbumsPage(
         val value = paths.removeAt(index)
         paths.add(next, value)
         manualOrder = paths
-        scope.launch { context.gallerySettings.edit { it[GallerySettingKeys.albumManualOrder] = paths.joinToString("\n") } }
+        scope.launch {
+            paths.forEachIndexed { index, folderPath ->
+                val existing = albumDao.find(folderPath) ?: AlbumMetadata(folderPath)
+                albumDao.upsert(existing.copy(manualOrder = index))
+            }
+        }
     }
     val albums = remember(media, aliases) {
         media.groupBy { it.relativePath }.map { (path, entries) ->

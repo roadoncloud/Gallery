@@ -74,8 +74,8 @@ interface MediaIndexDao {
     @Query("UPDATE media_index SET scanGeneration = :generation WHERE uri IN (:uris)")
     suspend fun markSeen(uris: List<String>, generation: Long)
 
-    @Query("DELETE FROM media_index WHERE scanGeneration != :generation")
-    suspend fun deleteNotSeen(generation: Long)
+    @Query("DELETE FROM media_index WHERE scanGeneration != :generation AND video = :video")
+    suspend fun deleteNotSeen(generation: Long, video: Boolean)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(items: List<MediaIndexEntity>)

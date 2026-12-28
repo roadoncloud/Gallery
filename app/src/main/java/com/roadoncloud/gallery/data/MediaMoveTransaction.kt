@@ -15,7 +15,7 @@ import java.util.Locale
 
 sealed interface MoveOutcome {
     data class Moved(val destination: Uri, val finalName: String, val bytes: Long) : MoveOutcome
-    data class Partial(val destination: Uri, val source: Uri, val message: String) : MoveOutcome
+    data class Partial(val destination: Uri, val source: Uri, val message: String, val userAction: android.content.IntentSender? = null) : MoveOutcome
     data class Failed(val message: String) : MoveOutcome
 }
 
@@ -85,7 +85,17 @@ class MediaMoveTransaction(private val context: Context) {
                 try { resolver.delete(destination, null, null) } catch (_: Exception) { }
                 throw error
             }
-            val deleted = try { resolver.delete(source, null, null) } catch (_: SecurityException) { 0 }
+            val deleted = try {
+                resolver.delete(source, null, null)
+            } catch (error: android.app.RecoverableSecurityException) {
+                return@withContext MoveOutcome.Partial(
+                    destination, source,
+                    "文件已复制并校验，等待 Android 系统授权删除原文件",
+                    error.userAction.actionIntent
+                )
+            } catch (_: SecurityException) {
+                0
+            }
             if (deleted <= 0) {
                 MoveOutcome.Partial(destination, source, "文件已复制并校验，但系统未允许删除源文件；原文件已保留")
             } else {

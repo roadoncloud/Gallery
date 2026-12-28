@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
@@ -273,7 +274,7 @@ private fun GalleryApp() {
                     onPin = { path -> pinned = if (pinned.contains(path)) pinned - path else pinned + path
                         prefs.edit().putStringSet("pinned", pinned).apply() },
                     onOpen = { path -> albumPath = path; special = SpecialAlbum.ALL },
-                    onSpecial = { special = it; albumPath = null },
+                    onSpecial = { special = it; albumPath = null; if (it == SpecialAlbum.ALL) tab = 0 },
                     grid = albumGrid, onGrid = { albumGrid = it; prefs.edit().putInt("album_grid", it).apply() },
                     listMode = albumListMode, onListMode = { albumListMode = it; prefs.edit().putBoolean("album_list", it).apply() },
                     sort = sortMode, onSort = { sortMode = it; prefs.edit().putString("album_sort", it).apply() },
@@ -325,6 +326,7 @@ private fun Timeline(
             .putInt("offset_$key", listState.firstVisibleItemScrollOffset)
             .putInt("cols_$key", columns).apply()
     }
+    val scrollScope = rememberCoroutineScope()
     val grouped = remember(media, level) {
         when (level) {
             TimelineLevel.DAY -> media.groupBy { dayKey(it.time) }.toSortedMap(compareByDescending { it })
@@ -386,7 +388,7 @@ private fun Timeline(
                 value = if (listState.layoutInfo.totalItemsCount > 1) listState.firstVisibleItemIndex.toFloat() / (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(1) else 0f,
                 onValueChange = { fraction ->
                     val target = (fraction * (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)).roundToInt()
-                    scopeLaunchScroll(listState, target)
+                    scrollScope.launch { listState.scrollToItem(target.coerceAtLeast(0)) }
                     railLabel = when (level) { TimelineLevel.DAY -> "日期"; TimelineLevel.MONTH -> "月份"; TimelineLevel.YEAR -> "年份" }
                 },
                 modifier = Modifier.weight(1f).fillMaxWidth()
@@ -397,10 +399,6 @@ private fun Timeline(
             Text("${columns} 列 · ${if (level == TimelineLevel.DAY) "日" else if (level == TimelineLevel.MONTH) "月" else "年"}视图", Modifier.padding(horizontal = 10.dp, vertical = 5.dp), style = MaterialTheme.typography.labelSmall)
         }
     }
-}
-
-private fun scopeLaunchScroll(state: LazyListState, index: Int) {
-    // The rail updates the target through the list state's coroutine scope in Timeline's gesture layer.
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -498,6 +496,7 @@ private fun AlbumsPage(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AlbumCoverRow(row: List<Triple<String, String, List<MediaEntry>>>, columns: Int, open: (String) -> Unit, pin: (String) -> Unit, pinned: Set<String>) {
     Row(Modifier.fillMaxWidth()) {
@@ -525,6 +524,7 @@ private fun AlbumRow(album: Triple<String, String, List<MediaEntry>>, isPinned: 
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SpecialRow(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector, click: () -> Unit) {
     Row(Modifier.fillMaxWidth().combinedClickable(onClick = click).padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -556,7 +556,7 @@ private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set
             }
             Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
-                    val req = MediaStore.createTrashRequest(androidx.compose.ui.platform.LocalContext.current.contentResolver, selected.toList(), false)
+                    val req = MediaStore.createTrashRequest(context.contentResolver, selected.toList(), false)
                     launcher.launch(androidx.activity.result.IntentSenderRequest.Builder(req).build())
                 }, enabled = selected.isNotEmpty()) { Text("恢复所选") }
                 OutlinedButton(onClick = { refresh() }) { Text("刷新") }
@@ -565,6 +565,7 @@ private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MediaViewer(items: List<MediaEntry>, startIndex: Int, onClose: () -> Unit, onShare: (MediaEntry) -> Unit, onDelete: (MediaEntry) -> Unit) {
     var index by remember { mutableIntStateOf(startIndex) }
@@ -594,7 +595,7 @@ private fun MediaViewer(items: List<MediaEntry>, startIndex: Int, onClose: () ->
                     IconButton(onClick = { onShare(item) }) { Icon(Icons.Default.Share, null, tint = Color.White) }
                     IconButton(onClick = { onDelete(item) }) { Icon(Icons.Default.Delete, null, tint = Color.White) }
                 }
-                Box(Modifier.fillMaxSize().combinedClickable(onClick = { showBars = !showBars }, onDoubleClick = { zoom = if (zoom > 1f) 1f else 2f }))
+                Box(Modifier.fillMaxSize().pointerInput(index) { detectTapGestures(onTap = { showBars = !showBars }, onDoubleTap = { zoom = if (zoom > 1f) 1f else 2f }) })
             }
         }
     }

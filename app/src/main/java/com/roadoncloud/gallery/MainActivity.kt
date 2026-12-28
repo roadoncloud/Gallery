@@ -659,6 +659,19 @@ private fun AlbumsPage(
     }
     var renamePath by remember { mutableStateOf<String?>(null) }
     var aliasDraft by remember { mutableStateOf("") }
+    var coverTargetPath by remember { mutableStateOf<String?>(null) }
+    var manualOrder by remember {
+        mutableStateOf(prefs.getString("album_manual_order", "").orEmpty().split("\n").filter { it.isNotBlank() })
+    }
+    var covers by remember {
+        mutableStateOf(runCatching {
+            val json = JSONObject(prefs.getString("album_covers", "{}") ?: "{}")
+            buildMap {
+                val keys = json.keys()
+                while (keys.hasNext()) { val key = keys.next(); put(key, json.optString(key)) }
+            }
+        }.getOrDefault(emptyMap()))
+    }
     fun saveAlias(path: String, alias: String) {
         val updated = aliases.toMutableMap()
         if (alias.isBlank()) updated.remove(path) else updated[path] = alias.trim()
@@ -666,6 +679,24 @@ private fun AlbumsPage(
         val json = JSONObject()
         updated.forEach { (key, value) -> json.put(key, value) }
         prefs.edit().putString("album_aliases", json.toString()).apply()
+    }
+    fun saveCover(path: String, uri: String) {
+        val updated = covers.toMutableMap()
+        updated[path] = uri
+        covers = updated
+        val json = JSONObject()
+        updated.forEach { (key, value) -> json.put(key, value) }
+        prefs.edit().putString("album_covers", json.toString()).apply()
+    }
+    fun moveAlbum(path: String, direction: Int) {
+        val paths = ordered.map { it.first }.toMutableList()
+        val index = paths.indexOf(path)
+        val next = index + direction
+        if (index < 0 || next !in paths.indices) return
+        val value = paths.removeAt(index)
+        paths.add(next, value)
+        manualOrder = paths
+        prefs.edit().putString("album_manual_order", paths.joinToString("\n")).apply()
     }
     val albums = remember(media, aliases) {
         media.groupBy { it.relativePath }.map { (path, entries) ->
@@ -678,7 +709,10 @@ private fun AlbumsPage(
         "count_asc" -> filtered.sortedBy { it.third.size }
         "name_asc" -> filtered.sortedBy { it.second.lowercase(Locale.ROOT) }
         "name_desc" -> filtered.sortedByDescending { it.second.lowercase(Locale.ROOT) }
-        else -> filtered
+        else -> {
+            val ranks = manualOrder.withIndex().associate { it.value to it.index }
+            filtered.sortedBy { ranks[it.first] ?: Int.MAX_VALUE }
+        }
     }
     val top = ordered.filter { pinned.contains(it.first) }
     val normal = ordered.filterNot { pinned.contains(it.first) }
@@ -691,14 +725,14 @@ private fun AlbumsPage(
         }
         LazyColumn(contentPadding = PaddingValues(bottom = 18.dp)) {
             if (top.isNotEmpty()) {
-                if (listMode) items(top, key = { "p_${it.first}" }) { AlbumRow(it, true, onOpen, onPin) { path ->
+                if (listMode) items(top, key = { "p_${it.first}" }) { AlbumRow(it, true, onOpen, onPin, { path ->
                     renamePath = path
                     aliasDraft = aliases[path].orEmpty()
-                } }
-                else items(top.chunked(grid)) { row -> AlbumCoverRow(row, grid, onOpen, onPin, pinned) { path ->
+                }, { path -> coverTargetPath = path }, { path, direction -> moveAlbum(path, direction) }, covers[it.first]) }
+                else items(top.chunked(grid)) { row -> AlbumCoverRow(row, grid, onOpen, onPin, pinned, { path ->
                     renamePath = path
                     aliasDraft = aliases[path].orEmpty()
-                } }
+                }, { path -> coverTargetPath = path }, { path, direction -> moveAlbum(path, direction) }, covers) }
             }
             item { Text("快捷入口", Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp), fontWeight = FontWeight.SemiBold) }
             item { SpecialRow("全部照片", "按日期和来源文件夹查看", Icons.Default.Collections) { onSpecial(SpecialAlbum.ALL) } }
@@ -711,11 +745,14 @@ private fun AlbumsPage(
                     TextButton(onClick = { onGrid(if (grid == 4) 2 else grid + 1) }) { Text("${grid}列") }
                 }
             }
-            if (listMode) items(normal, key = { "n_${it.first}" }) { AlbumRow(it, false, onOpen, onPin) { path ->
+            if (listMode) items(normal, key = { "n_${it.first}" }) { AlbumRow(it, false, onOpen, onPin, { path ->
                 renamePath = path
                 aliasDraft = aliases[path].orEmpty()
-            } }
-            else items(normal.chunked(grid)) { row -> AlbumCoverRow(row, grid, onOpen, onPin, pinned) }
+            }, { path -> coverTargetPath = path }, { path, direction -> moveAlbum(path, direction) }, covers[it.first]) }
+            else items(normal.chunked(grid)) { row -> AlbumCoverRow(row, grid, onOpen, onPin, pinned, { path ->
+                renamePath = path
+                aliasDraft = aliases[path].orEmpty()
+            }, { path -> coverTargetPath = path }, { path, direction -> moveAlbum(path, direction) }, covers) }
             item {
                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { onTheme("light") }) { Text("浅色") }
@@ -750,6 +787,31 @@ private fun AlbumsPage(
             dismissButton = { TextButton(onClick = { renamePath = null }) { Text("取消") } }
         )
     }
+    if (coverTargetPath != null) {
+        val targetAlbum = albums.firstOrNull { it.first == coverTargetPath }
+        AlertDialog(
+            onDismissRequest = { coverTargetPath = null },
+            title = { Text("选择相册封面") },
+            text = {
+                if (targetAlbum == null) Text("相册内容已发生变化。")
+                else LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    items(targetAlbum.third, key = { it.uri.toString() }) { entry ->
+                        Row(
+                            Modifier.fillMaxWidth().combinedClickable(
+                                onClick = { saveCover(targetAlbum.first, entry.uri.toString()); coverTargetPath = null }
+                            ).padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AsyncImage(entry.uri, entry.name, Modifier.size(58.dp).clip(RoundedCornerShape(8.dp)))
+                            Text(entry.name, Modifier.weight(1f).padding(start = 10.dp), maxLines = 1)
+                            if (covers[targetAlbum.first] == entry.uri.toString()) Icon(Icons.Default.Check, "当前封面")
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { coverTargetPath = null }) { Text("关闭") } }
+        )
+    }
     if (showSort) AlertDialog(
         onDismissRequest = { showSort = false }, title = { Text("相册排序") },
         text = { Column {
@@ -762,18 +824,30 @@ private fun AlbumsPage(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AlbumCoverRow(row: List<Triple<String, String, List<MediaEntry>>>, columns: Int, open: (String) -> Unit, pin: (String) -> Unit, pinned: Set<String>, rename: (String) -> Unit) {
+private fun AlbumCoverRow(
+    row: List<Triple<String, String, List<MediaEntry>>>, columns: Int,
+    open: (String) -> Unit, pin: (String) -> Unit, pinned: Set<String>,
+    rename: (String) -> Unit, chooseCover: (String) -> Unit,
+    move: (String, Int) -> Unit, covers: Map<String, String>
+) {
     Row(Modifier.fillMaxWidth()) {
         row.forEach { album ->
             Column(Modifier.weight(1f).padding(5.dp).combinedClickable(onClick = { open(album.first) }, onLongClick = { pin(album.first) })) {
-                AsyncImage(album.third.firstOrNull()?.uri, album.second, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)))
+                AsyncImage(album.third.firstOrNull { it.uri.toString() == covers[album.first] }?.uri ?: album.third.firstOrNull()?.uri, album.second, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(album.second, Modifier.weight(1f).padding(top = 5.dp), maxLines = 1, style = MaterialTheme.typography.bodyMedium)
                     IconButton(onClick = { rename(album.first) }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.Edit, "设置别名", Modifier.size(17.dp))
                     }
+                    IconButton(onClick = { chooseCover(album.first) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Image, "更换封面", Modifier.size(17.dp))
+                    }
                 }
-                Text("${album.third.size} 项", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${album.third.size} 项", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                    IconButton(onClick = { move(album.first, -1) }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.KeyboardArrowUp, "上移", Modifier.size(18.dp)) }
+                    IconButton(onClick = { move(album.first, 1) }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.KeyboardArrowDown, "下移", Modifier.size(18.dp)) }
+                }
             }
         }
         repeat((columns - row.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
@@ -782,14 +856,21 @@ private fun AlbumCoverRow(row: List<Triple<String, String, List<MediaEntry>>>, c
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AlbumRow(album: Triple<String, String, List<MediaEntry>>, isPinned: Boolean, open: (String) -> Unit, pin: (String) -> Unit, rename: (String) -> Unit) {
+private fun AlbumRow(
+    album: Triple<String, String, List<MediaEntry>>, isPinned: Boolean,
+    open: (String) -> Unit, pin: (String) -> Unit, rename: (String) -> Unit,
+    chooseCover: (String) -> Unit, move: (String, Int) -> Unit, cover: String?
+) {
     Row(Modifier.fillMaxWidth().combinedClickable(onClick = { open(album.first) }, onLongClick = { pin(album.first) }).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        AsyncImage(album.third.firstOrNull()?.uri, album.second, Modifier.size(68.dp).clip(RoundedCornerShape(9.dp)))
+        AsyncImage(album.third.firstOrNull { it.uri.toString() == cover }?.uri ?: album.third.firstOrNull()?.uri, album.second, Modifier.size(68.dp).clip(RoundedCornerShape(9.dp)))
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(album.second, fontWeight = FontWeight.Medium)
             Text("${album.third.size} 项 · ${album.first}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
         }
         IconButton(onClick = { rename(album.first) }) { Icon(Icons.Default.Edit, "设置别名") }
+        IconButton(onClick = { chooseCover(album.first) }) { Icon(Icons.Default.Image, "更换封面") }
+        IconButton(onClick = { move(album.first, -1) }) { Icon(Icons.Default.KeyboardArrowUp, "上移") }
+        IconButton(onClick = { move(album.first, 1) }) { Icon(Icons.Default.KeyboardArrowDown, "下移") }
         IconButton(onClick = { pin(album.first) }) { Icon(Icons.Default.PushPin, null, tint = if (isPinned) MaterialTheme.colorScheme.primary else Color.LightGray) }
     }
 }

@@ -817,6 +817,15 @@ private fun Timeline(
         if (savedIndex > 0 || savedOffset > 0) listState.scrollToItem(savedIndex, savedOffset)
         timelineRestored = true
     }
+    var pauseThumbnails by remember(key) { mutableStateOf(false) }
+    var zoomGestureTick by remember(key) { mutableIntStateOf(0) }
+    LaunchedEffect(zoomGestureTick) {
+        if (zoomGestureTick > 0) {
+            pauseThumbnails = true
+            delay(220L)
+            pauseThumbnails = false
+        }
+    }
     var pendingAnchorUri by remember(key) { mutableStateOf<String?>(null) }
     var pendingAnchorOffset by remember(key) { mutableIntStateOf(0) }
     fun changeColumns(next: Int) {
@@ -894,6 +903,7 @@ private fun Timeline(
             state = listState, modifier = Modifier.fillMaxSize().pointerInput(key, columns) {
                 var accumulatedZoom = 1f
                 detectTransformGestures { _, _, zoom, _ ->
+                    zoomGestureTick++
                     accumulatedZoom *= zoom
                     when {
                         accumulatedZoom < 0.78f -> {
@@ -950,7 +960,7 @@ private fun Timeline(
                             }
                         }
                         items(folderItems.chunked(columns), key = { row -> "row_${period}_${path}_${row.first().uri}" }) { row ->
-                            MediaGridRow(row, columns, selected, onSelect, onOpen)
+                            MediaGridRow(row, columns, selected, onSelect, onOpen, pauseThumbnails)
                         }
                     }
                 } else {
@@ -991,11 +1001,15 @@ private fun Timeline(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MediaGridRow(row: List<MediaEntry>, columns: Int, selected: Set<Uri>, onSelect: (MediaEntry) -> Unit, onOpen: (MediaEntry) -> Unit) {
+private fun MediaGridRow(row: List<MediaEntry>, columns: Int, selected: Set<Uri>, onSelect: (MediaEntry) -> Unit, onOpen: (MediaEntry) -> Unit, pauseThumbnails: Boolean) {
     Row(Modifier.fillMaxWidth()) {
         row.forEach { item ->
             Box(Modifier.weight(1f).aspectRatio(1f).padding(1.dp).clip(RoundedCornerShape(if (columns >= 10) 0.dp else 3.dp))) {
-                AsyncImage(item.uri, item.name, Modifier.fillMaxSize())
+                if (pauseThumbnails) {
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant))
+                } else {
+                    AsyncImage(item.uri, item.name, Modifier.fillMaxSize())
+                }
                 if (item.video) Surface(Modifier.align(Alignment.BottomEnd).padding(3.dp), color = Color.Black.copy(alpha = 0.58f), shape = RoundedCornerShape(4.dp)) {
                     Text("▶ ${formatDuration(item.duration)}", Modifier.padding(horizontal = 4.dp, vertical = 2.dp), color = Color.White, style = MaterialTheme.typography.labelSmall)
                 }

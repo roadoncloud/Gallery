@@ -57,7 +57,9 @@ data class MediaIndexEntity(
     val duration: Long,
     val width: Long,
     val height: Long,
-    val mime: String
+    val mime: String,
+    val dateModified: Long,
+    val scanGeneration: Long
 )
 
 @Dao
@@ -65,8 +67,11 @@ interface MediaIndexDao {
     @Query("SELECT * FROM media_index")
     suspend fun getAll(): List<MediaIndexEntity>
 
-    @Query("DELETE FROM media_index")
-    suspend fun clear()
+    @Query("SELECT COALESCE(MAX(scanGeneration), 0) FROM media_index")
+    suspend fun maxGeneration(): Long
+
+    @Query("DELETE FROM media_index WHERE scanGeneration != :generation")
+    suspend fun deleteNotSeen(generation: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(items: List<MediaIndexEntity>)
@@ -82,7 +87,7 @@ abstract class GalleryDatabase : RoomDatabase() {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(database: SupportSQLiteDatabase) {
                 database.execSQL(
-                    "CREATE TABLE IF NOT EXISTS media_index (uri TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, relativePath TEXT NOT NULL, time INTEGER NOT NULL, video INTEGER NOT NULL, gif INTEGER NOT NULL, size INTEGER NOT NULL, duration INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, mime TEXT NOT NULL)"
+                    "CREATE TABLE IF NOT EXISTS media_index (uri TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, relativePath TEXT NOT NULL, time INTEGER NOT NULL, video INTEGER NOT NULL, gif INTEGER NOT NULL, size INTEGER NOT NULL, duration INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, mime TEXT NOT NULL, dateModified INTEGER NOT NULL, scanGeneration INTEGER NOT NULL)"
                 )
             }
         }

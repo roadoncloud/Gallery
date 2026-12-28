@@ -125,6 +125,13 @@ private fun hasAnyMediaAccess(context: Context): Boolean = requestedPermissions(
     ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
 }
 
+private fun hasFullMediaAccess(context: Context): Boolean = if (Build.VERSION.SDK_INT >= 33) {
+    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+} else {
+    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+}
+
 private fun captureTime(context: Context, uri: Uri, taken: Long, modified: Long, video: Boolean): Long {
     // The capture-time priority is intentional: embedded original EXIF first,
     // then MediaStore DATE_TAKEN, and finally the file modification timestamp.
@@ -143,11 +150,12 @@ private fun captureTime(context: Context, uri: Uri, taken: Long, modified: Long,
     return if (modified > 0L) modified * 1000L else 0L
 }
 
-private data class MediaScanResult(val entries: List<MediaEntry>, val complete: Boolean)
+private data class MediaScanResult(val entries: List<MediaEntry>, val imagesComplete: Boolean, val videosComplete: Boolean)
 
 private fun scanMedia(context: Context, trashed: Boolean = false, cachedByUri: Map<String, MediaIndexEntity> = emptyMap()): MediaScanResult {
     val output = mutableListOf<MediaEntry>()
-    var complete = true
+    var imagesComplete = true
+    var videosComplete = true
     fun read(collection: Uri, isVideo: Boolean) {
         val columns = arrayOf(
             MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
@@ -172,7 +180,7 @@ private fun scanMedia(context: Context, trashed: Boolean = false, cachedByUri: M
                 MediaStore.MediaColumns.DATE_MODIFIED + " DESC"
             )
             if (cursor == null) {
-                complete = false
+                if (isVideo) videosComplete = false else imagesComplete = false
             } else cursor.use { cursor ->
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(0)
@@ -204,16 +212,17 @@ private fun scanMedia(context: Context, trashed: Boolean = false, cachedByUri: M
         } catch (_: SecurityException) {
             // Partial media access may deny one collection while allowing the other.
             // Never prune cached rows when either collection could not be queried.
-            complete = false
+            if (isVideo) videosComplete = false else imagesComplete = false
         } catch (_: Exception) {
-            complete = false
+            if (isVideo) videosComplete = false else imagesComplete = false
         }
     }
     read(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false)
     read(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
     return MediaScanResult(
         output.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath }),
-        complete
+        imagesComplete,
+        videosComplete
     )
 }
 
@@ -280,7 +289,7 @@ private fun GalleryApp() {
             delay(120L)
             // Show the last local snapshot immediately on cold start; MediaStore remains authoritative.
             val cached = withContext(Dispatchers.IO) { mediaIndexDao.getAll() }
-            if (media.isEmpty() && cached.isNotEmpty()) {
+            if (media.isEmpty() && cached.isNotEmpty() && hasFullMediaAccess(context)) {
                 media = cached.map { row ->
                     val path = row.relativePath
                     MediaEntry(
@@ -296,7 +305,7 @@ private fun GalleryApp() {
             }
             media = result.first.entries
             trash = result.second.entries
-            if (result.first.complete) withContext(Dispatchers.IO) {
+            if (result.first.imagesComplete || result.first.videosComplete) withContext(Dispatchers.IO) {
                 // Mark existing rows in bounded batches so large libraries never exceed
                 // SQLite's bind-parameter limit. Only changed/new rows are rewritten.
                 result.first.entries.map { it.uri.toString() }.chunked(400).forEach { batch ->
@@ -319,7 +328,8 @@ private fun GalleryApp() {
                         )
                     })
                 }
-                mediaIndexDao.deleteNotSeen(generation)
+                if (result.first.imagesComplete) mediaIndexDao.deleteNotSeen(generation, false)
+                if (result.first.videosComplete) mediaIndexDao.deleteNotSeen(generation, true)
             }
         }
     }

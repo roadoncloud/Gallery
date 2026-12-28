@@ -627,6 +627,7 @@ private fun Timeline(
     val context = LocalContext.current
     val timelineSettings by context.gallerySettings.data.collectAsState(initial = emptyPreferences())
     var timelineSettingsReady by remember(key) { mutableStateOf(false) }
+    var timelineRestored by remember(key) { mutableStateOf(false) }
     LaunchedEffect(key) { context.gallerySettings.data.first(); timelineSettingsReady = true }
     var columns by remember(key) { mutableIntStateOf(3) }
     val level = when (columns) { 3, 4 -> TimelineLevel.DAY; 6, 8 -> TimelineLevel.MONTH; else -> TimelineLevel.YEAR }
@@ -640,6 +641,7 @@ private fun Timeline(
         val savedIndex = (stored[GallerySettingKeys.timelineIndex(key)] ?: 0).coerceAtLeast(0)
         val savedOffset = (stored[GallerySettingKeys.timelineOffset(key)] ?: 0).coerceAtLeast(0)
         if (savedIndex > 0 || savedOffset > 0) listState.scrollToItem(savedIndex, savedOffset)
+        timelineRestored = true
     }
     var pendingAnchorUri by remember(key) { mutableStateOf<String?>(null) }
     var pendingAnchorOffset by remember(key) { mutableIntStateOf(0) }
@@ -653,8 +655,8 @@ private fun Timeline(
         pendingAnchorOffset = listState.firstVisibleItemScrollOffset
         columns = next
     }
-    LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, columns, timelineSettingsReady) {
-        if (timelineSettingsReady) context.gallerySettings.edit { stored ->
+    LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, columns, timelineRestored) {
+        if (timelineRestored) context.gallerySettings.edit { stored ->
             stored[GallerySettingKeys.timelineIndex(key)] = listState.firstVisibleItemIndex
             stored[GallerySettingKeys.timelineOffset(key)] = listState.firstVisibleItemScrollOffset
             stored[GallerySettingKeys.timelineColumns(key)] = columns

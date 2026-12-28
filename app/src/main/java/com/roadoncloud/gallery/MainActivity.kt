@@ -63,6 +63,13 @@ import com.roadoncloud.gallery.data.GallerySettingKeys
 import com.roadoncloud.gallery.data.GalleryDatabase
 import com.roadoncloud.gallery.data.AlbumMetadata
 import com.roadoncloud.gallery.data.MediaIndexEntity
+import com.roadoncloud.gallery.data.MoveJobEntity
+import com.roadoncloud.gallery.data.MoveJobItemEntity
+import com.roadoncloud.gallery.data.MediaMoveWorker
+import androidx.work.WorkManager
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.ExistingWorkPolicy
+import androidx.work.workDataOf
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import androidx.datastore.preferences.core.edit
@@ -261,6 +268,8 @@ private fun GalleryApp() {
     var moveProgress by remember { mutableFloatStateOf(0f) }
     var moveProgressText by remember { mutableStateOf("") }
     var moveMessage by remember { mutableStateOf("") }
+    var pendingMoveTarget by remember { mutableStateOf<String?>(null) }
+    var pendingMoveEntries by remember { mutableStateOf(emptyList<MediaEntry>()) }
     var legacyDeleteActions by remember { mutableStateOf(emptyList<android.content.IntentSender>()) }
     var nextLegacyDeleteAction by remember { mutableStateOf<android.content.IntentSender?>(null) }
     var recentMoveTargets by remember { mutableStateOf(emptyList<String>()) }
@@ -340,6 +349,35 @@ private fun GalleryApp() {
     val trashLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
         refresh()
         selected = emptySet()
+    }    val moveWriteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val target = pendingMoveTarget
+        val entries = pendingMoveEntries
+        pendingMoveTarget = null
+        pendingMoveEntries = emptyList()
+        if (result.resultCode == android.app.Activity.RESULT_OK && !target.isNullOrBlank() && entries.isNotEmpty()) {
+            scope.launch {
+                try {
+                    val dao = GalleryDatabase.get(context).moveJobDao()
+                    val jobId = dao.createJob(MoveJobEntity(targetPath = target, total = entries.size))
+                    dao.insertItems(entries.map { entry ->
+                        MoveJobItemEntity(jobId = jobId, uri = entry.uri.toString(), displayName = entry.name, mimeType = entry.mime)
+                    })
+                    val request = OneTimeWorkRequestBuilder<MediaMoveWorker>()
+                        .setInputData(workDataOf(MediaMoveWorker.KEY_JOB_ID to jobId))
+                        .build()
+                    WorkManager.getInstance(context).enqueueUniqueWork("gallery-media-move-" + jobId, ExistingWorkPolicy.KEEP, request)
+                    recentMoveTargets = (listOf(target.trim().trim('/') + "/") + recentMoveTargets).distinct().take(8)
+                    context.gallerySettings.edit { it[GallerySettingKeys.recentMoveTargets] = recentMoveTargets.joinToString("\n") }
+                    selected = emptySet()
+                    showMoveDialog = false
+                    moveMessage = "已提交后台移动任务，共 " + entries.size + " 项。可在通知栏查看进度；返回相册后会自动刷新。"
+                } catch (error: Exception) {
+                    moveMessage = "后台任务创建失败：" + (error.message ?: "未知错误")
+                }
+            }
+        } else {
+            moveMessage = "系统未授予移动权限，文件未修改。"
+        }
     }
     val legacyDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
@@ -558,6 +596,17 @@ private fun GalleryApp() {
             onMove = { target ->
                 if (isProtectedPath(target, protectedPaths)) {
                     moveMessage = "该目标位于受保护文件夹中，不能移动到此处。"
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !moveBusy && selectedEntries.isNotEmpty()) {
+                    pendingMoveTarget = target
+                    pendingMoveEntries = selectedEntries
+                    try {
+                        val request = MediaStore.createWriteRequest(context.contentResolver, selectedEntries.map { it.uri })
+                        moveWriteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
+                    } catch (error: Exception) {
+                        pendingMoveTarget = null
+                        pendingMoveEntries = emptyList()
+                        moveMessage = "无法申请系统移动权限：" + (error.message ?: "未知错误")
+                    }
                 } else if (!moveBusy && selectedEntries.isNotEmpty()) scope.launch {
                     moveBusy = true
                     moveProgress = 0f

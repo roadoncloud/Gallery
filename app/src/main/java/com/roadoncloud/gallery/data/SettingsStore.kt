@@ -4,23 +4,48 @@ import android.content.Context
 import androidx.datastore.migrations.SharedPreferencesMigration
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.core.toMutablePreferences
 import androidx.datastore.preferences.preferencesDataStore
 
 /**
- * One local preferences store for app settings and per-timeline view state.
- *
- * The migrations preserve settings written by earlier Gallery builds before
- * the app switches from SharedPreferences to DataStore.
+ * Migrates the legacy SharedPreferences values without changing their types.
+ * Unsupported values are ignored; Gallery only writes the primitive types below.
  */
+private fun legacyPreferencesMigration(context: Context, name: String) =
+    SharedPreferencesMigration<Preferences>(
+        context = context,
+        sharedPreferencesName = name,
+        migrate = { legacy, current ->
+            current.toMutablePreferences().apply {
+                legacy.getAll().forEach { (key, value) ->
+                    when (value) {
+                        is Boolean -> this[booleanPreferencesKey(key)] = value
+                        is Int -> this[intPreferencesKey(key)] = value
+                        is Long -> this[longPreferencesKey(key)] = value
+                        is Float -> this[floatPreferencesKey(key)] = value
+                        is Double -> this[doublePreferencesKey(key)] = value
+                        is String -> this[stringPreferencesKey(key)] = value
+                        is Set<*> -> this[stringSetPreferencesKey(key)] =
+                            value.filterIsInstance<String>().toSet()
+                    }
+                }
+            }
+        }
+    )
+
 val Context.gallerySettings by preferencesDataStore(
     name = "gallery_settings",
     produceMigrations = { context ->
         listOf(
-            SharedPreferencesMigration<Preferences>(context, "gallery_v14"),
-            SharedPreferencesMigration<Preferences>(context, "timeline_state")
+            legacyPreferencesMigration(context, "gallery_v14"),
+            legacyPreferencesMigration(context, "timeline_state")
         )
     }
 )

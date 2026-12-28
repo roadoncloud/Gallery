@@ -201,6 +201,7 @@ private fun GalleryApp() {
     var showMoveDialog by remember { mutableStateOf(false) }
     var moveBusy by remember { mutableStateOf(false) }
     var moveMessage by remember { mutableStateOf("") }
+    var legacyDeleteActions by remember { mutableStateOf(emptyList<android.content.IntentSender>()) }
     var recentMoveTargets by remember { mutableStateOf(prefs.getString("recent_move_targets", "").orEmpty().split("\n").filter { it.isNotBlank() }) }
     var albumGrid by remember { mutableIntStateOf(prefs.getInt("album_grid", 3).coerceIn(2, 4)) }
     var albumListMode by remember { mutableStateOf(prefs.getBoolean("album_list", false)) }
@@ -225,6 +226,22 @@ private fun GalleryApp() {
     val trashLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
         refresh()
         selected = emptySet()
+    }
+    val legacyDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK && legacyDeleteActions.isNotEmpty()) {
+            val nextAction = legacyDeleteActions.first()
+            legacyDeleteActions = legacyDeleteActions.drop(1)
+            try {
+                legacyDeleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(nextAction).build())
+            } catch (_: Exception) {
+                legacyDeleteActions = emptyList()
+                refresh()
+            }
+        } else {
+            legacyDeleteActions = emptyList()
+            if (result.resultCode == android.app.Activity.RESULT_OK) selected = emptySet()
+            refresh()
+        }
     }
     LaunchedEffect(permission) { if (permission) refresh() }
 
@@ -389,6 +406,7 @@ private fun GalleryApp() {
                     var failedCount = 0
                     val keepSelected = mutableSetOf<Uri>()
                     val partialSources = mutableListOf<Uri>()
+                    val legacyActions = mutableListOf<android.content.IntentSender>()
                     val transaction = MediaMoveTransaction(context)
                     selectedEntries.forEach { entry ->
                         when (val outcome = transaction.move(entry.uri, entry.name, entry.mime, target)) {
@@ -397,6 +415,7 @@ private fun GalleryApp() {
                                 partialCount++
                                 keepSelected += entry.uri
                                 partialSources += outcome.source
+                                outcome.userAction?.let { legacyActions += it }
                             }
                             is MoveOutcome.Failed -> { failedCount++; keepSelected += entry.uri }
                         }
@@ -414,6 +433,15 @@ private fun GalleryApp() {
                             trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
                         } catch (_: Exception) {
                             moveMessage = "目标副本已校验，但系统删除授权未能启动；原文件仍保留。"
+                        }
+                    } else if (legacyActions.isNotEmpty()) {
+                        showMoveDialog = false
+                        legacyDeleteActions = legacyActions.drop(1)
+                        try {
+                            legacyDeleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(legacyActions.first()).build())
+                        } catch (_: Exception) {
+                            legacyDeleteActions = emptyList()
+                            moveMessage = "目标副本已校验，但 Android 10 删除授权未能启动；原文件仍保留。"
                         }
                     } else if (keepSelected.isEmpty()) {
                         showMoveDialog = false

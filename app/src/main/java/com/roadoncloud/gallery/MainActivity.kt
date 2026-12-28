@@ -3,6 +3,7 @@ package com.roadoncloud.gallery
 import android.Manifest
 import android.content.ContentUris
 import android.content.Context
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
@@ -340,7 +341,8 @@ private fun GalleryApp() {
                     onProtectionChange = { path, protect ->
                         protectedPaths = if (protect) protectedPaths + path else protectedPaths - path
                         prefs.edit().putStringSet("protected_paths", protectedPaths).apply()
-                    }
+                    },
+                    onFolderChanged = { refresh() }
                 )
             }
         }
@@ -650,10 +652,37 @@ private fun AlbumsPage(
     onSpecial: (SpecialAlbum) -> Unit, grid: Int, onGrid: (Int) -> Unit,
     listMode: Boolean, onListMode: (Boolean) -> Unit, sort: String, onSort: (String) -> Unit,
     onTheme: (String) -> Unit,
-    protectedPaths: Set<String>, onProtectionChange: (String, Boolean) -> Unit
+    protectedPaths: Set<String>, onProtectionChange: (String, Boolean) -> Unit,
+    onFolderChanged: () -> Unit
 ) {
     var showSort by remember { mutableStateOf(false) }
     var showProtection by remember { mutableStateOf(false) }
+    var physicalRenamePath by remember { mutableStateOf<String?>(null) }
+    var physicalRenameDraft by remember { mutableStateOf("") }
+    var pendingRenameEntries by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
+    var renameStatus by remember { mutableStateOf("") }
+    val folderRenameLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val oldPath = physicalRenamePath
+            val newName = physicalRenameDraft.trim().trim('/')
+            if (oldPath != null && newName.isNotBlank()) {
+                val parent = oldPath.trimEnd('/').substringBeforeLast('/', "")
+                val newPath = if (parent.isBlank()) "$newName/" else "$parent/$newName/"
+                var success = 0
+                var failed = 0
+                pendingRenameEntries.forEach { entry ->
+                    try {
+                        val values = ContentValues().apply { put(MediaStore.MediaColumns.RELATIVE_PATH, newPath) }
+                        if (context.contentResolver.update(entry.uri, values, null, null) > 0) success++ else failed++
+                    } catch (_: Exception) { failed++ }
+                }
+                renameStatus = "已移动 $success 项，失败 $failed 项。"
+                onFolderChanged()
+            }
+        } else {
+            renameStatus = "系统未授予文件夹重命名权限，原文件未修改。"
+        }
+    }
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("gallery_v14", Context.MODE_PRIVATE) }
     var aliases by remember {
@@ -782,6 +811,12 @@ private fun AlbumsPage(
             text = {
                 Column {
                     Text("原始路径：${renamePath}")
+                    TextButton(onClick = {
+                        physicalRenamePath = renamePath
+                        physicalRenameDraft = renamePath?.trimEnd('/')?.substringAfterLast('/').orEmpty()
+                        renameStatus = ""
+                        renamePath = null
+                    }) { Text("重命名实际文件夹") }
                     OutlinedTextField(
                         value = aliasDraft,
                         onValueChange = { aliasDraft = it },
@@ -798,6 +833,51 @@ private fun AlbumsPage(
                 }) { Text("保存") }
             },
             dismissButton = { TextButton(onClick = { renamePath = null }) { Text("取消") } }
+        )
+    }
+    if (physicalRenamePath != null) {
+        AlertDialog(
+            onDismissRequest = { physicalRenamePath = null; renameStatus = "" },
+            title = { Text("重命名实际文件夹") },
+            text = {
+                Column {
+                    Text("原路径：$physicalRenamePath", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = physicalRenameDraft,
+                        onValueChange = { physicalRenameDraft = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("新的文件夹名称") }
+                    )
+                    if (renameStatus.isNotBlank()) Text(renameStatus, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+                    Text("此操作需要 Android 11 或更高版本的系统授权，并逐项更新该文件夹内媒体的存储路径。", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = Build.VERSION.SDK_INT >= 30 && physicalRenameDraft.isNotBlank() && renameStatus.isBlank(),
+                    onClick = {
+                        val oldPath = physicalRenamePath
+                        val newName = physicalRenameDraft.trim().trim('/')
+                        if (oldPath != null && newName.isNotBlank()) {
+                            val parent = oldPath.trimEnd('/').substringBeforeLast('/', "")
+                            val newPath = if (parent.isBlank()) "$newName/" else "$parent/$newName/"
+                            if (media.any { it.relativePath == newPath }) {
+                                renameStatus = "目标文件夹已存在，请更换名称。"
+                            } else {
+                                pendingRenameEntries = albums.firstOrNull { it.first == oldPath }?.third.orEmpty()
+                                try {
+                                    val request = MediaStore.createWriteRequest(context.contentResolver, pendingRenameEntries.map { it.uri })
+                                    folderRenameLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
+                                } catch (_: Exception) {
+                                    renameStatus = "无法发起系统授权请求，原文件未修改。"
+                                }
+                            }
+                        }
+                    }
+                ) { Text("请求授权并重命名") }
+            },
+            dismissButton = { TextButton(onClick = { physicalRenamePath = null; renameStatus = "" }) { Text("关闭") } }
         )
     }
     if (coverTargetPath != null) {

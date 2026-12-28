@@ -30,6 +30,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -399,21 +400,22 @@ private fun Timeline(
                 }
             }
         }
-        Column(
-            Modifier.align(Alignment.CenterEnd).width(22.dp).fillMaxHeight().padding(vertical = 18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
+        BoxWithConstraints(
+            Modifier.align(Alignment.CenterEnd).width(22.dp).fillMaxHeight().padding(vertical = 18.dp)
         ) {
-            Icon(Icons.Default.UnfoldMore, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
             Slider(
                 value = if (listState.layoutInfo.totalItemsCount > 1) listState.firstVisibleItemIndex.toFloat() / (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(1) else 0f,
                 onValueChange = { fraction ->
                     val target = (fraction * (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)).roundToInt()
                     scrollScope.launch { listState.scrollToItem(target.coerceAtLeast(0)) }
-                    railLabel = when (level) { TimelineLevel.DAY -> "日期"; TimelineLevel.MONTH -> "月份"; TimelineLevel.YEAR -> "年份" }
+                    railLabel = grouped.keys.elementAtOrNull((fraction * (grouped.size - 1).coerceAtLeast(0)).roundToInt()) ?: ""
                 },
-                modifier = Modifier.weight(1f).fillMaxWidth()
+                modifier = Modifier.align(Alignment.Center).width((maxHeight - 48.dp).coerceAtLeast(80.dp)).rotate(90f)
             )
-            Text(when (level) { TimelineLevel.DAY -> "日"; TimelineLevel.MONTH -> "月"; TimelineLevel.YEAR -> "年" }, style = MaterialTheme.typography.labelSmall)
+            Text(when (level) { TimelineLevel.DAY -> "日"; TimelineLevel.MONTH -> "月"; TimelineLevel.YEAR -> "年" }, Modifier.align(Alignment.BottomCenter), style = MaterialTheme.typography.labelSmall)
+        }
+        if (railLabel.isNotBlank()) Surface(Modifier.align(Alignment.CenterEnd).padding(end = 28.dp), color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
+            Text(railLabel, Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
         }
         Surface(Modifier.align(Alignment.BottomStart).padding(8.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f)) {
             Text("${columns} 列 · ${if (level == TimelineLevel.DAY) "日" else if (level == TimelineLevel.MONTH) "月" else "年"}视图", Modifier.padding(horizontal = 10.dp, vertical = 5.dp), style = MaterialTheme.typography.labelSmall)

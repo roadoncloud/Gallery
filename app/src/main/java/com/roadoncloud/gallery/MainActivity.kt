@@ -62,6 +62,7 @@ import com.roadoncloud.gallery.data.GallerySettingKeys
 import com.roadoncloud.gallery.data.GalleryDatabase
 import com.roadoncloud.gallery.data.AlbumMetadata
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.launch

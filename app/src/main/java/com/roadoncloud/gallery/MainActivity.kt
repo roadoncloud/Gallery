@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -597,10 +598,18 @@ private fun GalleryApp() {
                 context.startActivity(Intent.createChooser(intent, "分享"))
             },
             onDelete = { item ->
-                if (Build.VERSION.SDK_INT >= 30) {
-                    val request = MediaStore.createTrashRequest(context.contentResolver, listOf(item.uri), true)
-                    trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
-                    viewerIndex = -1
+                when {
+                    isProtectedPath(item.relativePath, protectedPaths) -> {
+                        Toast.makeText(context, "该媒体位于受保护文件夹中，不能删除。", Toast.LENGTH_SHORT).show()
+                    }
+                    Build.VERSION.SDK_INT >= 30 -> {
+                        val request = MediaStore.createTrashRequest(context.contentResolver, listOf(item.uri), true)
+                        trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
+                        viewerIndex = -1
+                    }
+                    else -> {
+                        Toast.makeText(context, "当前 Android 版本不支持系统最近删除，已阻止直接删除。", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         )

@@ -637,6 +637,20 @@ private fun Timeline(
             TimelineLevel.YEAR -> media.groupBy { yearKey(it.time) }.toSortedMap(compareByDescending { it })
         }
     }
+    val periodStartIndices = remember(grouped, level, columns) {
+        var cursor = 0
+        grouped.map { (period, entries) ->
+            val start = cursor++
+            if (level == TimelineLevel.DAY) {
+                entries.groupBy { it.relativePath }.toSortedMap().values.forEach { folderItems ->
+                    cursor += 1 + (folderItems.size + columns - 1) / columns
+                }
+            } else {
+                cursor += (entries.size + columns - 1) / columns
+            }
+            start to period
+        }
+    }
     LaunchedEffect(columns, media) {
         val anchorUri = pendingAnchorUri ?: return@LaunchedEffect
         var cursor = 0
@@ -749,7 +763,13 @@ private fun Timeline(
                 onValueChange = { fraction ->
                     val target = (fraction * (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)).roundToInt()
                     scrollScope.launch { listState.scrollToItem(target.coerceAtLeast(0)) }
-                    railLabel = grouped.keys.elementAtOrNull((fraction * (grouped.size - 1).coerceAtLeast(0)).roundToInt()) ?: ""
+                    val period = periodStartIndices.lastOrNull { it.first <= target }?.second
+                        ?: periodStartIndices.firstOrNull()?.second.orEmpty()
+                    railLabel = when (level) {
+                        TimelineLevel.DAY -> prettyDay(period)
+                        TimelineLevel.MONTH -> period.replace("-", "年") + "月"
+                        TimelineLevel.YEAR -> period + "年"
+                    }
                 },
                 modifier = Modifier.align(Alignment.Center).width((maxHeight - 48.dp).coerceAtLeast(80.dp)).rotate(90f)
             )

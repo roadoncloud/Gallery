@@ -351,11 +351,16 @@ private fun GalleryApp() {
                     var partialCount = 0
                     var failedCount = 0
                     val keepSelected = mutableSetOf<Uri>()
+                    val partialSources = mutableListOf<Uri>()
                     val transaction = MediaMoveTransaction(context)
                     selectedEntries.forEach { entry ->
-                        when (transaction.move(entry.uri, entry.name, entry.mime, target)) {
+                        when (val outcome = transaction.move(entry.uri, entry.name, entry.mime, target)) {
                             is MoveOutcome.Moved -> movedCount++
-                            is MoveOutcome.Partial -> { partialCount++; keepSelected += entry.uri }
+                            is MoveOutcome.Partial -> {
+                                partialCount++
+                                keepSelected += entry.uri
+                                partialSources += outcome.source
+                            }
                             is MoveOutcome.Failed -> { failedCount++; keepSelected += entry.uri }
                         }
                     }
@@ -363,9 +368,19 @@ private fun GalleryApp() {
                     prefs.edit().putString("recent_move_targets", recentMoveTargets.joinToString("\n")).apply()
                     refresh()
                     selected = keepSelected
-                    moveMessage = "移动完成：成功 $movedCount 项，源文件未删除 $partialCount 项，失败 $failedCount 项。"
+                    moveMessage = "移动完成：成功 $movedCount 项，待系统授权删除源文件 $partialCount 项，失败 $failedCount 项。"
                     moveBusy = false
-                    if (keepSelected.isEmpty()) showMoveDialog = false
+                    if (partialSources.isNotEmpty() && Build.VERSION.SDK_INT >= 30) {
+                        showMoveDialog = false
+                        try {
+                            val request = MediaStore.createDeleteRequest(context.contentResolver, partialSources)
+                            trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
+                        } catch (_: Exception) {
+                            moveMessage = "目标副本已校验，但系统删除授权未能启动；原文件仍保留。"
+                        }
+                    } else if (keepSelected.isEmpty()) {
+                        showMoveDialog = false
+                    }
                 }
             }
         )

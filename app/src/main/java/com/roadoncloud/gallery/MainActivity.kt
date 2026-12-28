@@ -51,6 +51,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
+import com.roadoncloud.gallery.data.MediaMoveTransaction
+import com.roadoncloud.gallery.data.MoveOutcome
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -189,6 +191,10 @@ private fun GalleryApp() {
     var search by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(setOf<Uri>()) }
     var viewerIndex by remember { mutableIntStateOf(-1) }
+    var showMoveDialog by remember { mutableStateOf(false) }
+    var moveBusy by remember { mutableStateOf(false) }
+    var moveMessage by remember { mutableStateOf("") }
+    var recentMoveTargets by remember { mutableStateOf(prefs.getString("recent_move_targets", "").orEmpty().split("\n").filter { it.isNotBlank() }) }
     var albumGrid by remember { mutableIntStateOf(prefs.getInt("album_grid", 3).coerceIn(2, 4)) }
     var albumListMode by remember { mutableStateOf(prefs.getBoolean("album_list", false)) }
     var pinned by remember { mutableStateOf(prefs.getStringSet("pinned", emptySet())?.toSet() ?: emptySet()) }
@@ -247,6 +253,9 @@ private fun GalleryApp() {
                                     }
                                     context.startActivity(Intent.createChooser(intent, "分享"))
                                 }) { Icon(Icons.Default.Share, "分享") }
+                                if (special != SpecialAlbum.TRASH) IconButton(onClick = { moveMessage = ""; showMoveDialog = true }) {
+                                    Icon(Icons.Default.DriveFileMove, "移动到文件夹")
+                                }
                                 IconButton(onClick = {
                                     if (Build.VERSION.SDK_INT >= 30 && special != SpecialAlbum.TRASH) {
                                         val request = MediaStore.createTrashRequest(context.contentResolver, selected.toList(), true)
@@ -302,6 +311,41 @@ private fun GalleryApp() {
         }
     }
 
+    if (showMoveDialog) {
+        val selectedEntries = media.filter { selected.contains(it.uri) }
+        MoveTargetDialog(
+            folders = media.map { it.relativePath }.filter { it.isNotBlank() }.distinct().sorted(),
+            recentFolders = recentMoveTargets,
+            busy = moveBusy,
+            message = moveMessage,
+            onDismiss = { if (!moveBusy) showMoveDialog = false },
+            onMove = { target ->
+                if (!moveBusy && selectedEntries.isNotEmpty()) scope.launch {
+                    moveBusy = true
+                    var movedCount = 0
+                    var partialCount = 0
+                    var failedCount = 0
+                    val keepSelected = mutableSetOf<Uri>()
+                    val transaction = MediaMoveTransaction(context)
+                    selectedEntries.forEach { entry ->
+                        when (transaction.move(entry.uri, entry.name, entry.mime, target)) {
+                            is MoveOutcome.Moved -> movedCount++
+                            is MoveOutcome.Partial -> { partialCount++; keepSelected += entry.uri }
+                            is MoveOutcome.Failed -> { failedCount++; keepSelected += entry.uri }
+                        }
+                    }
+                    recentMoveTargets = (listOf(target.trim().trim('/') + "/") + recentMoveTargets).distinct().take(8)
+                    prefs.edit().putString("recent_move_targets", recentMoveTargets.joinToString("\n")).apply()
+                    refresh()
+                    selected = keepSelected
+                    moveMessage = "移动完成：成功 $movedCount 项，源文件未删除 $partialCount 项，失败 $failedCount 项。"
+                    moveBusy = false
+                    if (keepSelected.isEmpty()) showMoveDialog = false
+                }
+            }
+        )
+    }
+
     if (viewerIndex >= 0 && viewerIndex < currentItems.size) {
         MediaViewer(
             items = currentItems, startIndex = viewerIndex,
@@ -321,6 +365,92 @@ private fun GalleryApp() {
             }
         )
     }
+}
+
+@Composable
+private fun MoveTargetDialog(
+    folders: List<String>,
+    recentFolders: List<String>,
+    busy: Boolean,
+    message: String,
+    onDismiss: () -> Unit,
+    onMove: (String) -> Unit
+) {
+    var searchText by remember { mutableStateOf("") }
+    var targetPath by remember { mutableStateOf(recentFolders.firstOrNull().orEmpty()) }
+    val filtered = remember(folders, searchText) {
+        folders.filter { it.contains(searchText.trim(), ignoreCase = true) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择移动目标") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = searchText,
+                    onValueChange = { searchText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("搜索已有文件夹") },
+                    leadingIcon = { Icon(Icons.Default.Search, null) }
+                )
+                if (recentFolders.isNotEmpty()) {
+                    Text("最近使用", Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium)
+                    recentFolders.forEach { folder ->
+                        TextButton(
+                            onClick = { targetPath = folder },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Icon(Icons.Default.History, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(folder, maxLines = 1)
+                        }
+                    }
+                }
+                Text("已有文件夹", Modifier.padding(top = 8.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium)
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 190.dp)) {
+                    items(filtered, key = { it }) { folder ->
+                        TextButton(
+                            onClick = { targetPath = folder },
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(if (targetPath == folder) Icons.Default.RadioButtonChecked else Icons.Default.Folder, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(folder, maxLines = 1)
+                        }
+                    }
+                    if (filtered.isEmpty()) item {
+                        Text("没有匹配的文件夹", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Text("目标路径（可输入新文件夹路径）", Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium)
+                OutlinedTextField(
+                    value = targetPath,
+                    onValueChange = { targetPath = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("例如 Pictures/旅行") }
+                )
+                if (message.isNotBlank()) {
+                    Text(message, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+                }
+                if (busy) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 10.dp))
+                    Text("正在逐项移动，请勿关闭应用。", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onMove(targetPath) },
+                enabled = !busy && targetPath.isNotBlank() && targetPath.split('/').none { it == ".." || it == "." }
+            ) { Text(if (busy) "正在移动" else "开始移动") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
+        }
+    )
 }
 
 private fun toggle(old: Set<Uri>, uri: Uri): Set<Uri> = if (old.contains(uri)) old - uri else old + uri

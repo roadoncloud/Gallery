@@ -439,7 +439,24 @@ private fun GalleryApp() {
                         protectedPaths = if (protect) protectedPaths + path else protectedPaths - path
                         scope.launch { context.gallerySettings.edit { it[GallerySettingKeys.protectedPaths] = protectedPaths } }
                     },
-                    onFolderChanged = { refresh() }
+                    onFolderChanged = { refresh() },
+                    onFolderRenamed = { oldPath, newPath ->
+                        fun remap(paths: Set<String>) = paths.mapTo(mutableSetOf()) { path ->
+                            if (path.startsWith(oldPath)) newPath + path.removePrefix(oldPath) else path
+                        }
+                        pinned = remap(pinned)
+                        protectedPaths = remap(protectedPaths)
+                        recentMoveTargets = recentMoveTargets.map { path ->
+                            if (path.startsWith(oldPath)) newPath + path.removePrefix(oldPath) else path
+                        }.distinct().take(8)
+                        scope.launch {
+                            context.gallerySettings.edit { prefs ->
+                                prefs[GallerySettingKeys.pinned] = pinned
+                                prefs[GallerySettingKeys.protectedPaths] = protectedPaths
+                                prefs[GallerySettingKeys.recentMoveTargets] = recentMoveTargets.joinToString("\n")
+                            }
+                        }
+                    }
                 )
             }
         }
@@ -854,7 +871,7 @@ private fun AlbumsPage(
     listMode: Boolean, onListMode: (Boolean) -> Unit, sort: String, onSort: (String) -> Unit,
     onTheme: (String) -> Unit,
     protectedPaths: Set<String>, onProtectionChange: (String, Boolean) -> Unit,
-    onFolderChanged: () -> Unit
+    onFolderChanged: () -> Unit, onFolderRenamed: (String, String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -916,6 +933,20 @@ private fun AlbumsPage(
                     }
                 }
                 if (failed == 0) {
+                    val oldMetadata = albumDao.find(oldPath)
+                    val newMetadata = albumDao.find(newPath)
+                    if (oldMetadata != null) {
+                        albumDao.upsert(
+                            (newMetadata ?: oldMetadata).copy(
+                                path = newPath,
+                                alias = oldMetadata.alias.ifBlank { newMetadata?.alias.orEmpty() },
+                                coverUri = oldMetadata.coverUri.ifBlank { newMetadata?.coverUri.orEmpty() },
+                                manualOrder = if (oldMetadata.manualOrder != Int.MAX_VALUE) oldMetadata.manualOrder else newMetadata?.manualOrder ?: Int.MAX_VALUE
+                            )
+                        )
+                        albumDao.delete(oldPath)
+                    }
+                    onFolderRenamed(oldPath, newPath)
                     renameStatus = "已重命名文件夹，成功更新 ${movedEntries.size} 项。"
                 } else {
                     var rollbackFailed = 0

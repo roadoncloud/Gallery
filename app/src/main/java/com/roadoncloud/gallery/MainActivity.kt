@@ -471,7 +471,7 @@ private fun GalleryApp() {
     }
 
     if (showMoveDialog) {
-        val selectedEntries = media.filter { selected.contains(it.uri) && it.relativePath !in protectedPaths }
+        val selectedEntries = media.filter { selected.contains(it.uri) && !isProtectedPath(it.relativePath, protectedPaths) }
         MoveTargetDialog(
             folders = media.map { it.relativePath }.filter { it.isNotBlank() && !isProtectedPath(it, protectedPaths) }.distinct().sorted(),
             recentFolders = recentMoveTargets.filterNot { isProtectedPath(it, protectedPaths) },
@@ -1129,12 +1129,16 @@ private fun AlbumsPage(
             text = {
                 Column {
                     Text("原始路径：${renamePath}")
-                    TextButton(onClick = {
-                        physicalRenamePath = renamePath
-                        physicalRenameDraft = renamePath?.trimEnd('/')?.substringAfterLast('/').orEmpty()
-                        renameStatus = ""
-                        renamePath = null
-                    }) { Text("重命名实际文件夹") }
+                    if (isProtectedPath(renamePath.orEmpty(), protectedPaths)) {
+                        Text("该文件夹或其上级目录已受保护，不能重命名。", color = MaterialTheme.colorScheme.error)
+                    } else {
+                        TextButton(onClick = {
+                            physicalRenamePath = renamePath
+                            physicalRenameDraft = renamePath?.trimEnd('/')?.substringAfterLast('/').orEmpty()
+                            renameStatus = ""
+                            renamePath = null
+                        }) { Text("重命名实际文件夹") }
+                    }
                     OutlinedTextField(
                         value = aliasDraft,
                         onValueChange = { aliasDraft = it },

@@ -933,18 +933,20 @@ private fun AlbumsPage(
                     }
                 }
                 if (failed == 0) {
-                    val oldMetadata = albumDao.find(oldPath)
-                    val newMetadata = albumDao.find(newPath)
-                    if (oldMetadata != null) {
-                        albumDao.upsert(
-                            (newMetadata ?: oldMetadata).copy(
-                                path = newPath,
-                                alias = oldMetadata.alias.ifBlank { newMetadata?.alias.orEmpty() },
-                                coverUri = oldMetadata.coverUri.ifBlank { newMetadata?.coverUri.orEmpty() },
-                                manualOrder = if (oldMetadata.manualOrder != Int.MAX_VALUE) oldMetadata.manualOrder else newMetadata?.manualOrder ?: Int.MAX_VALUE
+                    scope.launch {
+                        val oldMetadata = albumDao.find(oldPath)
+                        val newMetadata = albumDao.find(newPath)
+                        if (oldMetadata != null) {
+                            albumDao.upsert(
+                                (newMetadata ?: oldMetadata).copy(
+                                    path = newPath,
+                                    alias = oldMetadata.alias.ifBlank { newMetadata?.alias.orEmpty() },
+                                    coverUri = oldMetadata.coverUri.ifBlank { newMetadata?.coverUri.orEmpty() },
+                                    manualOrder = if (oldMetadata.manualOrder != Int.MAX_VALUE) oldMetadata.manualOrder else newMetadata?.manualOrder ?: Int.MAX_VALUE
+                                )
                             )
-                        )
-                        albumDao.delete(oldPath)
+                            albumDao.delete(oldPath)
+                        }
                     }
                     onFolderRenamed(oldPath, newPath)
                     renameStatus = "已重命名文件夹，成功更新 ${movedEntries.size} 项。"

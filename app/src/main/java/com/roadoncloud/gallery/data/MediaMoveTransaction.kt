@@ -39,7 +39,7 @@ class MediaMoveTransaction(private val context: Context) {
             ?: return@withContext MoveOutcome.Failed("目标路径无效")
         try {
             val expected = querySize(source)
-            if (expected <= 0L) return@withContext MoveOutcome.Failed("无法读取源文件大小，已取消移动")
+            if (expected < 0L) return@withContext MoveOutcome.Failed("无法读取源文件大小，已取消移动")
             val available = StatFs(Environment.getExternalStorageDirectory().absolutePath).availableBytes
             if (available < expected) return@withContext MoveOutcome.Failed("存储空间不足")
             val collection = if (mimeType.startsWith("video/", true)) {
@@ -113,7 +113,7 @@ class MediaMoveTransaction(private val context: Context) {
                     val index = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
                     if (index >= 0 && !cursor.isNull(index)) {
                         val size = cursor.getLong(index)
-                        if (size > 0L) return size
+                        if (size >= 0L) return size
                     }
                 }
             }
@@ -122,7 +122,10 @@ class MediaMoveTransaction(private val context: Context) {
             resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val index = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (index >= 0 && !cursor.isNull(index)) return cursor.getLong(index)
+                    if (index >= 0 && !cursor.isNull(index)) {
+                        val size = cursor.getLong(index)
+                        if (size >= 0L) return size
+                    }
                 }
             }
         } catch (_: Exception) { }

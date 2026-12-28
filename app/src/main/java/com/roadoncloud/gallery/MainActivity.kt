@@ -57,6 +57,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import coil3.compose.AsyncImage
 import com.roadoncloud.gallery.data.MediaMoveTransaction
 import com.roadoncloud.gallery.data.MoveOutcome
+import com.roadoncloud.gallery.data.gallerySettings
+import com.roadoncloud.gallery.data.GallerySettingKeys
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -190,8 +195,8 @@ private fun prettyDay(key: String): String = try {
 @Composable
 private fun GalleryApp() {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("gallery_v14", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
+    val settings by context.gallerySettings.data.collectAsState(initial = null)
     var permission by remember { mutableStateOf(hasAnyMediaAccess(context)) }
     var media by remember { mutableStateOf(emptyList<MediaEntry>()) }
     var trash by remember { mutableStateOf(emptyList<MediaEntry>()) }
@@ -209,13 +214,23 @@ private fun GalleryApp() {
     var moveMessage by remember { mutableStateOf("") }
     var legacyDeleteActions by remember { mutableStateOf(emptyList<android.content.IntentSender>()) }
     var nextLegacyDeleteAction by remember { mutableStateOf<android.content.IntentSender?>(null) }
-    var recentMoveTargets by remember { mutableStateOf(prefs.getString("recent_move_targets", "").orEmpty().split("\n").filter { it.isNotBlank() }) }
-    var albumGrid by remember { mutableIntStateOf(prefs.getInt("album_grid", 3).coerceIn(2, 4)) }
-    var albumListMode by remember { mutableStateOf(prefs.getBoolean("album_list", false)) }
-    var pinned by remember { mutableStateOf(prefs.getStringSet("pinned", emptySet())?.toSet() ?: emptySet()) }
-    var protectedPaths by remember { mutableStateOf(prefs.getStringSet("protected_paths", emptySet())?.toSet() ?: emptySet()) }
-    var sortMode by remember { mutableStateOf(prefs.getString("album_sort", "manual") ?: "manual") }
-    var themeMode by remember { mutableStateOf(prefs.getString("theme", "system") ?: "system") }
+    var recentMoveTargets by remember { mutableStateOf(emptyList<String>()) }
+    var albumGrid by remember { mutableIntStateOf(3) }
+    var albumListMode by remember { mutableStateOf(false) }
+    var pinned by remember { mutableStateOf(emptySet<String>()) }
+    var protectedPaths by remember { mutableStateOf(emptySet<String>()) }
+    var sortMode by remember { mutableStateOf("manual") }
+    var themeMode by remember { mutableStateOf("system") }
+    LaunchedEffect(settings) {
+        val stored = settings ?: return@LaunchedEffect
+        recentMoveTargets = stored[GallerySettingKeys.recentMoveTargets].orEmpty().split("\n").filter { it.isNotBlank() }
+        albumGrid = (stored[GallerySettingKeys.albumGrid] ?: 3).coerceIn(2, 4)
+        albumListMode = stored[GallerySettingKeys.albumList] ?: false
+        pinned = stored[GallerySettingKeys.pinned] ?: emptySet()
+        protectedPaths = stored[GallerySettingKeys.protectedPaths] ?: emptySet()
+        sortMode = stored[GallerySettingKeys.albumSort] ?: "manual"
+        themeMode = stored[GallerySettingKeys.theme] ?: "system"
+    }
     fun refresh() {
         if (!permission) return
         scope.launch {
@@ -397,7 +412,7 @@ private fun GalleryApp() {
                 else -> AlbumsPage(
                     Modifier.padding(padding), media, search, { search = it }, pinned,
                     onPin = { path -> pinned = if (pinned.contains(path)) pinned - path else pinned + path
-                        prefs.edit().putStringSet("pinned", pinned).apply() },
+                        scope.launch { context.gallerySettings.edit { it[GallerySettingKeys.pinned] = pinned } } },
                     onOpen = { path -> albumPath = path; special = SpecialAlbum.ALL },
                     onSpecial = { chosen ->
                         selected = emptySet()
@@ -405,14 +420,14 @@ private fun GalleryApp() {
                         special = chosen
                         showAllPhotosFromAlbums = chosen == SpecialAlbum.ALL
                     },
-                    grid = albumGrid, onGrid = { albumGrid = it; prefs.edit().putInt("album_grid", it).apply() },
-                    listMode = albumListMode, onListMode = { albumListMode = it; prefs.edit().putBoolean("album_list", it).apply() },
-                    sort = sortMode, onSort = { sortMode = it; prefs.edit().putString("album_sort", it).apply() },
-                    onTheme = { themeMode = it; prefs.edit().putString("theme", it).apply() },
+                    grid = albumGrid, onGrid = { albumGrid = it; scope.launch { context.gallerySettings.edit { p -> p[GallerySettingKeys.albumGrid] = it } } },
+                    listMode = albumListMode, onListMode = { albumListMode = it; scope.launch { context.gallerySettings.edit { p -> p[GallerySettingKeys.albumList] = it } } },
+                    sort = sortMode, onSort = { sortMode = it; scope.launch { context.gallerySettings.edit { p -> p[GallerySettingKeys.albumSort] = it } } },
+                    onTheme = { themeMode = it; scope.launch { context.gallerySettings.edit { p -> p[GallerySettingKeys.theme] = it } } },
                     protectedPaths = protectedPaths,
                     onProtectionChange = { path, protect ->
                         protectedPaths = if (protect) protectedPaths + path else protectedPaths - path
-                        prefs.edit().putStringSet("protected_paths", protectedPaths).apply()
+                        scope.launch { context.gallerySettings.edit { it[GallerySettingKeys.protectedPaths] = protectedPaths } }
                     },
                     onFolderChanged = { refresh() }
                 )
@@ -460,7 +475,7 @@ private fun GalleryApp() {
                     }
                     moveProgressText = "处理完成，正在整理媒体索引。"
                     recentMoveTargets = (listOf(target.trim().trim('/') + "/") + recentMoveTargets).distinct().take(8)
-                    prefs.edit().putString("recent_move_targets", recentMoveTargets.joinToString("\n")).apply()
+                    context.gallerySettings.edit { it[GallerySettingKeys.recentMoveTargets] = recentMoveTargets.joinToString("\n") }
                     refresh()
                     selected = keepSelected
                     moveMessage = "移动完成：成功 $movedCount 项，待系统授权删除源文件 $partialCount 项，已在目标文件夹 $skippedCount 项，失败 $failedCount 项。"
@@ -604,13 +619,19 @@ private fun Timeline(
     onOpen: (MediaEntry) -> Unit, onOpenFolder: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("timeline_state", Context.MODE_PRIVATE) }
-    var columns by remember(key) { mutableIntStateOf(prefs.getInt("cols_$key", 3).let { gridStops.minByOrNull { stop -> kotlin.math.abs(stop - it) } ?: 3 }) }
+    val timelineSettings by context.gallerySettings.data.collectAsState(initial = null)
+    var columns by remember(key) { mutableIntStateOf(3) }
     val level = when (columns) { 3, 4 -> TimelineLevel.DAY; 6, 8 -> TimelineLevel.MONTH; else -> TimelineLevel.YEAR }
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = prefs.getInt("index_$key", 0).coerceAtLeast(0),
-        initialFirstVisibleItemScrollOffset = prefs.getInt("offset_$key", 0).coerceAtLeast(0)
-    )
+    val listState = rememberLazyListState()
+    LaunchedEffect(timelineSettings, key) {
+        val stored = timelineSettings ?: return@LaunchedEffect
+        columns = (stored[GallerySettingKeys.timelineColumns(key)] ?: 3).let { saved ->
+            gridStops.minByOrNull { stop -> kotlin.math.abs(stop - saved) } ?: 3
+        }
+        val savedIndex = (stored[GallerySettingKeys.timelineIndex(key)] ?: 0).coerceAtLeast(0)
+        val savedOffset = (stored[GallerySettingKeys.timelineOffset(key)] ?: 0).coerceAtLeast(0)
+        if (savedIndex > 0 || savedOffset > 0) listState.scrollToItem(savedIndex, savedOffset)
+    }
     var pendingAnchorUri by remember(key) { mutableStateOf<String?>(null) }
     var pendingAnchorOffset by remember(key) { mutableIntStateOf(0) }
     fun changeColumns(next: Int) {
@@ -623,10 +644,12 @@ private fun Timeline(
         pendingAnchorOffset = listState.firstVisibleItemScrollOffset
         columns = next
     }
-    LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, columns) {
-        prefs.edit().putInt("index_$key", listState.firstVisibleItemIndex)
-            .putInt("offset_$key", listState.firstVisibleItemScrollOffset)
-            .putInt("cols_$key", columns).apply()
+    LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, columns, timelineSettings) {
+        if (timelineSettings != null) context.gallerySettings.edit { stored ->
+            stored[GallerySettingKeys.timelineIndex(key)] = listState.firstVisibleItemIndex
+            stored[GallerySettingKeys.timelineOffset(key)] = listState.firstVisibleItemScrollOffset
+            stored[GallerySettingKeys.timelineColumns(key)] = columns
+        }
     }
     val scrollScope = rememberCoroutineScope()
     val grouped = remember(media, level) {
@@ -875,10 +898,10 @@ private fun AlbumsPage(
             renameStatus = "系统未授予文件夹重命名权限，原文件未修改。"
         }
     }
-    val prefs = remember { context.getSharedPreferences("gallery_v14", Context.MODE_PRIVATE) }
+    val albumSettings by context.gallerySettings.data.collectAsState(initial = null)
     var aliases by remember {
         mutableStateOf(runCatching {
-            val json = JSONObject(prefs.getString("album_aliases", "{}") ?: "{}")
+            val json = JSONObject("{}")
             buildMap {
                 val keys = json.keys()
                 while (keys.hasNext()) {
@@ -891,17 +914,25 @@ private fun AlbumsPage(
     var renamePath by remember { mutableStateOf<String?>(null) }
     var aliasDraft by remember { mutableStateOf("") }
     var coverTargetPath by remember { mutableStateOf<String?>(null) }
-    var manualOrder by remember {
-        mutableStateOf(prefs.getString("album_manual_order", "").orEmpty().split("\n").filter { it.isNotBlank() })
-    }
+    var manualOrder by remember { mutableStateOf(emptyList<String>()) }
     var covers by remember {
         mutableStateOf(runCatching {
-            val json = JSONObject(prefs.getString("album_covers", "{}") ?: "{}")
+            val json = JSONObject("{}")
             buildMap {
                 val keys = json.keys()
                 while (keys.hasNext()) { val key = keys.next(); put(key, json.optString(key)) }
             }
         }.getOrDefault(emptyMap()))
+    }
+    LaunchedEffect(albumSettings) {
+        val stored = albumSettings ?: return@LaunchedEffect
+        fun decodeMap(raw: String): Map<String, String> = runCatching {
+            val json = JSONObject(raw)
+            buildMap { val keys = json.keys(); while (keys.hasNext()) { val key = keys.next(); put(key, json.optString(key)) } }
+        }.getOrDefault(emptyMap())
+        aliases = decodeMap(stored[GallerySettingKeys.albumAliases] ?: "{}")
+        covers = decodeMap(stored[GallerySettingKeys.albumCovers] ?: "{}")
+        manualOrder = stored[GallerySettingKeys.albumManualOrder].orEmpty().split("\n").filter { it.isNotBlank() }
     }
     fun saveAlias(path: String, alias: String) {
         val updated = aliases.toMutableMap()
@@ -909,7 +940,7 @@ private fun AlbumsPage(
         aliases = updated
         val json = JSONObject()
         updated.forEach { (key, value) -> json.put(key, value) }
-        prefs.edit().putString("album_aliases", json.toString()).apply()
+        scope.launch { context.gallerySettings.edit { it[GallerySettingKeys.albumAliases] = json.toString() } }
     }
     fun saveCover(path: String, uri: String) {
         val updated = covers.toMutableMap()
@@ -917,7 +948,7 @@ private fun AlbumsPage(
         covers = updated
         val json = JSONObject()
         updated.forEach { (key, value) -> json.put(key, value) }
-        prefs.edit().putString("album_covers", json.toString()).apply()
+        scope.launch { context.gallerySettings.edit { it[GallerySettingKeys.albumCovers] = json.toString() } }
     }
     fun moveAlbum(path: String, direction: Int) {
         val ranks = manualOrder.withIndex().associate { it.value to it.index }
@@ -928,7 +959,7 @@ private fun AlbumsPage(
         val value = paths.removeAt(index)
         paths.add(next, value)
         manualOrder = paths
-        prefs.edit().putString("album_manual_order", paths.joinToString("\n")).apply()
+        scope.launch { context.gallerySettings.edit { it[GallerySettingKeys.albumManualOrder] = paths.joinToString("\n") } }
     }
     val albums = remember(media, aliases) {
         media.groupBy { it.relativePath }.map { (path, entries) ->

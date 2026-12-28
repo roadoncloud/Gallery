@@ -61,6 +61,7 @@ import com.roadoncloud.gallery.data.gallerySettings
 import com.roadoncloud.gallery.data.GallerySettingKeys
 import com.roadoncloud.gallery.data.GalleryDatabase
 import com.roadoncloud.gallery.data.AlbumMetadata
+import com.roadoncloud.gallery.data.MediaIndexEntity
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import androidx.datastore.preferences.core.edit
@@ -209,6 +210,7 @@ private fun prettyDay(key: String): String = try {
 private fun GalleryApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val mediaIndexDao = remember { GalleryDatabase.get(context).mediaIndexDao() }
     val settings by context.gallerySettings.data.collectAsState(initial = null as Preferences?)
     var permission by remember { mutableStateOf(hasAnyMediaAccess(context)) }
     var media by remember { mutableStateOf(emptyList<MediaEntry>()) }
@@ -252,11 +254,36 @@ private fun GalleryApp() {
         refreshJob?.cancel()
         refreshJob = scope.launch {
             delay(120L)
+            // Show the last local snapshot immediately on cold start; MediaStore remains authoritative.
+            if (media.isEmpty()) {
+                val cached = withContext(Dispatchers.IO) { mediaIndexDao.getAll() }
+                if (cached.isNotEmpty()) {
+                    media = cached.map { row ->
+                        val path = row.relativePath
+                        MediaEntry(
+                            Uri.parse(row.uri), row.name, path, path + row.name, row.time,
+                            row.video, row.gif, row.size, row.duration, row.width, row.height, row.mime
+                        )
+                    }.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
+                }
+            }
             val result = withContext(Dispatchers.IO) {
                 scanMedia(context) to scanMedia(context, true)
             }
             media = result.first
             trash = result.second
+            withContext(Dispatchers.IO) {
+                mediaIndexDao.clear()
+                if (result.first.isNotEmpty()) {
+                    mediaIndexDao.insertAll(result.first.map { entry ->
+                        MediaIndexEntity(
+                            entry.uri.toString(), entry.name, entry.relativePath, entry.time,
+                            entry.video, entry.gif, entry.size, entry.duration,
+                            entry.width, entry.height, entry.mime
+                        )
+                    })
+                }
+            }
         }
     }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {

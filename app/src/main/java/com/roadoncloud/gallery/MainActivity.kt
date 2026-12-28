@@ -74,7 +74,12 @@ private fun queryMedia(c: android.content.Context): List<Media> {
                 if (time <= 0L && !video) try {
                     c.contentResolver.openInputStream(uri)?.use { stream ->
                         val exif = ExifInterface(stream)
-                        time = exif.getDateTime(ExifInterface.TAG_DATETIME_ORIGINAL) ?: exif.getDateTime(ExifInterface.TAG_DATETIME) ?: 0L
+                        val dateText = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                            ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+                        time = dateText?.let {
+                            try { SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(it)?.time ?: 0L }
+                            catch (_: Exception) { 0L }
+                        } ?: 0L
                     }
                 } catch (_: Exception) { }
                 if (time <= 0L) time = fallback

@@ -1033,7 +1033,7 @@ private fun AlbumsPage(
 private fun AlbumCoverRow(
     row: List<Triple<String, String, List<MediaEntry>>>, columns: Int,
     open: (String) -> Unit, pin: (String) -> Unit, pinned: Set<String>,
-    rename: (String) -> Unit, chooseCover: (String) -> Unit,
+    rename: (String) -> Unit, chooseCover: (String) -> Unit, delete: (String) -> Unit,
     move: (String, Int) -> Unit, covers: Map<String, String>
 ) {
     Row(Modifier.fillMaxWidth()) {

@@ -9,9 +9,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.mutablePreferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
-import androidx.datastore.preferences.core.toMutablePreferences
 import androidx.datastore.preferences.preferencesDataStore
 
 /**
@@ -22,8 +22,8 @@ private fun legacyPreferencesMigration(context: Context, name: String) =
     SharedPreferencesMigration<Preferences>(
         context = context,
         sharedPreferencesName = name,
-        migrate = { legacy, current ->
-            current.toMutablePreferences().apply {
+        migrate = { legacy, _ ->
+            mutablePreferencesOf().apply {
                 legacy.getAll().forEach { (key, value) ->
                     when (value) {
                         is Boolean -> this[booleanPreferencesKey(key)] = value

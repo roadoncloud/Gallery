@@ -201,10 +201,7 @@ private fun prettyDay(key: String): String = try {
 private fun GalleryApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val settings by produceState<Preferences?>(null, context) {
-        value = context.gallerySettings.data.first()
-        context.gallerySettings.data.collect { value = it }
-    }
+    val settings by context.gallerySettings.data.collectAsState(initial = null as Preferences?)
     var permission by remember { mutableStateOf(hasAnyMediaAccess(context)) }
     var media by remember { mutableStateOf(emptyList<MediaEntry>()) }
     var trash by remember { mutableStateOf(emptyList<MediaEntry>()) }
@@ -632,10 +629,7 @@ private fun Timeline(
     onOpen: (MediaEntry) -> Unit, onOpenFolder: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val timelineSettings by produceState<Preferences?>(null, context, key) {
-        value = context.gallerySettings.data.first()
-        context.gallerySettings.data.collect { value = it }
-    }
+    val timelineSettings by context.gallerySettings.data.collectAsState(initial = null as Preferences?)
     var timelineRestored by remember(key) { mutableStateOf(false) }
     var columns by remember(key) { mutableIntStateOf(3) }
     val level = when (columns) { 3, 4 -> TimelineLevel.DAY; 6, 8 -> TimelineLevel.MONTH; else -> TimelineLevel.YEAR }
@@ -919,10 +913,7 @@ private fun AlbumsPage(
             renameStatus = "系统未授予文件夹重命名权限，原文件未修改。"
         }
     }
-    val albumSettings by produceState<Preferences?>(null, context) {
-        value = context.gallerySettings.data.first()
-        context.gallerySettings.data.collect { value = it }
-    }
+    val albumSettings by context.gallerySettings.data.collectAsState(initial = null as Preferences?)
     var aliases by remember { mutableStateOf(emptyMap<String, String>()) }
     var renamePath by remember { mutableStateOf<String?>(null) }
     var aliasDraft by remember { mutableStateOf("") }

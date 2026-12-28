@@ -612,6 +612,18 @@ private fun Timeline(
         initialFirstVisibleItemIndex = prefs.getInt("index_$key", 0).coerceAtLeast(0),
         initialFirstVisibleItemScrollOffset = prefs.getInt("offset_$key", 0).coerceAtLeast(0)
     )
+    var pendingAnchorUri by remember(key) { mutableStateOf<String?>(null) }
+    var pendingAnchorOffset by remember(key) { mutableIntStateOf(0) }
+    fun changeColumns(next: Int) {
+        if (next == columns) return
+        val visibleKeys = listState.layoutInfo.visibleItemsInfo.map { it.key.toString() }
+        val anchor = visibleKeys.firstNotNullOfOrNull { visibleKey ->
+            media.firstOrNull { visibleKey.contains(it.uri.toString()) }
+        }
+        pendingAnchorUri = anchor?.uri?.toString()
+        pendingAnchorOffset = listState.firstVisibleItemScrollOffset
+        columns = next
+    }
     LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, columns) {
         prefs.edit().putInt("index_$key", listState.firstVisibleItemIndex)
             .putInt("offset_$key", listState.firstVisibleItemScrollOffset)
@@ -625,21 +637,50 @@ private fun Timeline(
             TimelineLevel.YEAR -> media.groupBy { yearKey(it.time) }.toSortedMap(compareByDescending { it })
         }
     }
+    LaunchedEffect(columns, media) {
+        val anchorUri = pendingAnchorUri ?: return@LaunchedEffect
+        var cursor = 0
+        var targetIndex = -1
+        for ((_, entries) in grouped) {
+            cursor++ // period header
+            if (level == TimelineLevel.DAY) {
+                val folders = entries.groupBy { it.relativePath }.toSortedMap()
+                for ((_, folderItems) in folders) {
+                    cursor++ // folder header
+                    val itemIndex = folderItems.indexOfFirst { it.uri.toString() == anchorUri }
+                    if (itemIndex >= 0) {
+                        targetIndex = cursor + itemIndex / columns
+                        break
+                    }
+                    cursor += (folderItems.size + columns - 1) / columns
+                }
+            } else {
+                val itemIndex = entries.indexOfFirst { it.uri.toString() == anchorUri }
+                if (itemIndex >= 0) targetIndex = cursor + itemIndex / columns
+                cursor += (entries.size + columns - 1) / columns
+            }
+            if (targetIndex >= 0) break
+        }
+        if (targetIndex >= 0) {
+            listState.scrollToItem(targetIndex, pendingAnchorOffset)
+        }
+        pendingAnchorUri = null
+    }
     var railLabel by remember { mutableStateOf("") }
     Box(modifier.fillMaxSize()) {
         if (media.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("没有找到媒体") }
         else LazyColumn(
-            state = listState, modifier = Modifier.fillMaxSize().pointerInput(key) {
+            state = listState, modifier = Modifier.fillMaxSize().pointerInput(key, columns) {
                 var accumulatedZoom = 1f
                 detectTransformGestures { _, _, zoom, _ ->
                     accumulatedZoom *= zoom
                     when {
                         accumulatedZoom < 0.78f -> {
-                            columns = gridStops.firstOrNull { it > columns } ?: 12
+                            changeColumns(gridStops.firstOrNull { it > columns } ?: 12)
                             accumulatedZoom = 1f
                         }
                         accumulatedZoom > 1.28f -> {
-                            columns = gridStops.lastOrNull { it < columns } ?: 3
+                            changeColumns(gridStops.lastOrNull { it < columns } ?: 3)
                             accumulatedZoom = 1f
                         }
                     }

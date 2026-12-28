@@ -275,6 +275,16 @@ private fun GalleryApp() {
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(permission, lifecycleOwner) {
+        if (!permission) return@DisposableEffect onDispose { }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refresh()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val currentItems = when {
         special == SpecialAlbum.TRASH -> trash
         special == SpecialAlbum.VIDEO -> media.filter { it.video }

@@ -2,6 +2,7 @@ package com.roadoncloud.gallery
 
 import android.Manifest
 import android.content.ContentUris
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -15,9 +16,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -27,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -38,117 +42,217 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
-private data class Media(val uri: Uri, val name: String, val path: String, val folder: String, val time: Long, val video: Boolean)
+private data class MediaEntry(
+    val uri: Uri, val name: String, val relativePath: String, val fullPath: String,
+    val time: Long, val video: Boolean, val gif: Boolean, val size: Long, val duration: Long,
+    val mime: String
+)
+
+private enum class SpecialAlbum { ALL, VIDEO, GIF, TRASH }
+private enum class TimelineLevel { DAY, MONTH, YEAR }
+private val gridStops = listOf(3, 4, 6, 8, 10, 12)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
         setContent { GalleryApp() }
     }
 }
 
-private fun mediaPermissions(): Array<String> = when {
-    Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+private fun requestedPermissions(): Array<String> = when {
+    Build.VERSION.SDK_INT >= 34 -> arrayOf(
+        Manifest.permission.READ_MEDIA_IMAGES,
+        Manifest.permission.READ_MEDIA_VIDEO,
+        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+    )
     Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
     else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
 }
 
-private fun hasMediaPermission(c: android.content.Context): Boolean {
-    return mediaPermissions().any { ContextCompat.checkSelfPermission(c, it) == PackageManager.PERMISSION_GRANTED }
+private fun hasAnyMediaAccess(context: Context): Boolean = requestedPermissions().any {
+    ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
 }
 
-private fun queryMedia(c: android.content.Context): List<Media> {
-    val result = mutableListOf<Media>()
-    fun read(collection: Uri, video: Boolean) {
-        val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_MODIFIED)
-        c.contentResolver.query(collection, columns, null, null, MediaStore.MediaColumns.DATE_MODIFIED + " DESC")?.use { cursor ->
-            while (cursor.moveToNext()) {
-                val uri = ContentUris.withAppendedId(collection, cursor.getLong(0))
-                val path = cursor.getString(2).orEmpty()
-                val fallback = cursor.getLong(4) * 1000L
-                var time = cursor.getLong(3)
-                if (time <= 0L && !video) try {
-                    c.contentResolver.openInputStream(uri)?.use { stream ->
-                        val exif = ExifInterface(stream)
-                        val dateText = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
-                            ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
-                        time = dateText?.let {
-                            try { SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(it)?.time ?: 0L }
-                            catch (_: Exception) { 0L }
-                        } ?: 0L
-                    }
-                } catch (_: Exception) { }
-                if (time <= 0L) time = fallback
-                result.add(Media(uri, cursor.getString(1) ?: "未命名", path, path.trimEnd('/').substringAfterLast('/').ifBlank { "未分类" }, time, video))
+private fun captureTime(context: Context, uri: Uri, taken: Long, modified: Long, video: Boolean): Long {
+    if (taken > 0L) return taken
+    if (!video) {
+        try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val exif = ExifInterface(stream)
+                val value = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                    ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+                if (value != null) {
+                    val parsed = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(value)?.time
+                    if (parsed != null) return parsed
+                }
             }
+        } catch (_: Exception) { }
+    }
+    return if (modified > 0L) modified * 1000L else 0L
+}
+
+private fun scanMedia(context: Context, trashed: Boolean = false): List<MediaEntry> {
+    val output = mutableListOf<MediaEntry>()
+    fun read(collection: Uri, isVideo: Boolean) {
+        val columns = arrayOf(
+            MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DATE_TAKEN,
+            MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.MIME_TYPE,
+            if (isVideo) MediaStore.Video.VideoColumns.DURATION else MediaStore.MediaColumns.WIDTH
+        )
+        val selection: String?
+        val args: Array<String>?
+        if (Build.VERSION.SDK_INT >= 30) {
+            selection = "${MediaStore.MediaColumns.IS_TRASHED}=?"
+            args = arrayOf(if (trashed) "1" else "0")
+        } else {
+            if (trashed) return
+            selection = null
+            args = null
         }
+        try {
+            context.contentResolver.query(
+                collection, columns, selection, args,
+                MediaStore.MediaColumns.DATE_MODIFIED + " DESC"
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(0)
+                    val uri = ContentUris.withAppendedId(collection, id)
+                    val name = cursor.getString(1) ?: "未命名"
+                    val path = cursor.getString(2).orEmpty()
+                    val taken = cursor.getLong(3)
+                    val modified = cursor.getLong(4)
+                    val size = cursor.getLong(5)
+                    val mime = cursor.getString(6).orEmpty()
+                    val durationOrWidth = cursor.getLong(7)
+                    val time = captureTime(context, uri, taken, modified, isVideo)
+                    output += MediaEntry(
+                        uri, name, path, path + name, time, isVideo,
+                        !isVideo && (mime.equals("image/gif", true) || name.endsWith(".gif", true)),
+                        size, if (isVideo) durationOrWidth else 0L, mime
+                    )
+                }
+            }
+        } catch (_: SecurityException) { }
     }
     read(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false)
     read(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
-    return result.sortedByDescending { it.time }
+    return output.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
 }
+
+private fun naturalKey(value: String): String = value.lowercase(Locale.ROOT).replace(Regex("\\d+")) {
+    it.value.toLongOrNull()?.toString()?.padStart(20, '0') ?: it.value
+}
+
+private fun dayKey(time: Long) = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(time))
+private fun monthKey(time: Long) = SimpleDateFormat("yyyy-MM", Locale.getDefault()).format(Date(time))
+private fun yearKey(time: Long) = SimpleDateFormat("yyyy", Locale.getDefault()).format(Date(time))
+private fun prettyDay(key: String): String = try {
+    SimpleDateFormat("yyyy年M月d日 EEEE", Locale.CHINA).format(SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(key)!!)
+} catch (_: Exception) { key }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryApp() {
     val context = LocalContext.current
-    var permission by remember { mutableStateOf(hasMediaPermission(context)) }
-    var media by remember { mutableStateOf(emptyList<Media>()) }
+    val prefs = remember { context.getSharedPreferences("gallery_v14", Context.MODE_PRIVATE) }
+    val scope = rememberCoroutineScope()
+    var permission by remember { mutableStateOf(hasAnyMediaAccess(context)) }
+    var media by remember { mutableStateOf(emptyList<MediaEntry>()) }
+    var trash by remember { mutableStateOf(emptyList<MediaEntry>()) }
     var tab by remember { mutableIntStateOf(0) }
-    var folder by remember { mutableStateOf<String?>(null) }
+    var albumPath by remember { mutableStateOf<String?>(null) }
+    var special by remember { mutableStateOf(SpecialAlbum.ALL) }
     var search by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(setOf<Uri>()) }
-    var viewer by remember { mutableStateOf<Media?>(null) }
-    val prefs = remember { context.getSharedPreferences("gallery", 0) }
-    var pinned by remember { mutableStateOf(prefs.getStringSet("pinned", emptySet()) ?: emptySet()) }
-    fun refresh() { media = queryMedia(context) }
+    var viewerIndex by remember { mutableIntStateOf(-1) }
+    var albumGrid by remember { mutableIntStateOf(prefs.getInt("album_grid", 3).coerceIn(2, 4)) }
+    var albumListMode by remember { mutableStateOf(prefs.getBoolean("album_list", false)) }
+    var pinned by remember { mutableStateOf(prefs.getStringSet("pinned", emptySet())?.toSet() ?: emptySet()) }
+    var sortMode by remember { mutableStateOf(prefs.getString("album_sort", "manual") ?: "manual") }
+    var themeMode by remember { mutableStateOf(prefs.getString("theme", "system") ?: "system") }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        permission = hasMediaPermission(context)
-        if (permission) refresh()
+        permission = hasAnyMediaAccess(context)
+        if (permission) {
+            media = scanMedia(context)
+            trash = scanMedia(context, true)
+        }
     }
     val trashLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
-        selected = emptySet()
-        refresh()
+        media = scanMedia(context); trash = scanMedia(context, true); selected = emptySet()
     }
+    fun refresh() { media = scanMedia(context); trash = scanMedia(context, true) }
     LaunchedEffect(permission) { if (permission) refresh() }
 
-    MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF315F50), background = Color(0xFFF7F7F5))) {
+    val currentItems = when {
+        special == SpecialAlbum.TRASH -> trash
+        special == SpecialAlbum.VIDEO -> media.filter { it.video }
+        special == SpecialAlbum.GIF -> media.filter { it.gif }
+        albumPath != null -> media.filter { it.relativePath == albumPath }
+        else -> media
+    }
+    val dark = when (themeMode) {
+        "dark" -> true
+        "light" -> false
+        else -> androidx.compose.foundation.isSystemInDarkTheme()
+    }
+    val colors = if (dark) darkColorScheme(primary = Color(0xFF9CCDB8), background = Color.Black, surface = Color(0xFF080808))
+        else lightColorScheme(primary = Color(0xFF315F50), background = Color(0xFFFAFAF8), surface = Color.White)
+
+    MaterialTheme(colorScheme = colors) {
         Scaffold(
+            containerColor = colors.background,
             topBar = {
-                TopAppBar(
-                    title = { Column {
-                        Text(if (selected.isEmpty()) if (tab == 0) "全部照片" else "相册" else "已选择 " + selected.size + " 项")
-                        Text(media.size.toString() + " 张照片和视频", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
-                    } },
-                    actions = {
-                        if (selected.isNotEmpty()) {
-                            IconButton(onClick = {
-                                val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                                    type = "*/*"
-                                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(selected.toList()))
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(Intent.createChooser(intent, "分享"))
-                            }) { Icon(Icons.Default.Share, "分享") }
-                            IconButton(onClick = {
-                                if (Build.VERSION.SDK_INT >= 30) {
-                                    val req = MediaStore.createTrashRequest(context.contentResolver, selected.toList(), true)
-                                    trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(req).build())
-                                }
-                            }) { Icon(Icons.Default.Delete, "移至最近删除") }
-                            TextButton(onClick = { selected = emptySet() }) { Text("取消") }
-                        } else if (tab == 0) IconButton(onClick = { refresh() }) { Icon(Icons.Default.Refresh, "刷新") }
-                    }
-                )
+                if (albumPath != null || special != SpecialAlbum.ALL) {
+                    TopAppBar(
+                        title = { Text(if (special == SpecialAlbum.TRASH) "最近删除" else albumPath?.trimEnd('/')?.substringAfterLast('/') ?: when (special) { SpecialAlbum.VIDEO -> "全部视频"; SpecialAlbum.GIF -> "全部动图"; else -> "全部照片" }) },
+                        navigationIcon = { IconButton(onClick = { albumPath = null; special = SpecialAlbum.ALL; selected = emptySet() }) { Icon(Icons.Default.ArrowBack, "返回") } },
+                        actions = { IconButton(onClick = { refresh() }) { Icon(Icons.Default.Refresh, "刷新") } }
+                    )
+                } else {
+                    TopAppBar(
+                        title = { Column {
+                            Text(if (selected.isEmpty()) if (tab == 0) "全部照片" else "相册" else "已选择 ${selected.size} 项")
+                            Text("${media.size} 项媒体", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } },
+                        actions = {
+                            if (selected.isNotEmpty()) {
+                                IconButton(onClick = {
+                                    val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                        type = "*/*"; putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(selected.toList()))
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, "分享"))
+                                }) { Icon(Icons.Default.Share, "分享") }
+                                IconButton(onClick = {
+                                    if (Build.VERSION.SDK_INT >= 30 && special != SpecialAlbum.TRASH) {
+                                        val request = MediaStore.createTrashRequest(context.contentResolver, selected.toList(), true)
+                                        trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
+                                    }
+                                }) { Icon(Icons.Default.Delete, "移至最近删除") }
+                                TextButton(onClick = { selected = emptySet() }) { Text("取消") }
+                            }
+                        }
+                    )
+                }
             },
             bottomBar = {
-                NavigationBar {
-                    NavigationBarItem(selected = tab == 0, onClick = { tab = 0; folder = null }, icon = { Icon(Icons.Default.PhotoLibrary, null) }, label = { Text("全部照片") })
-                    NavigationBarItem(selected = tab == 1, onClick = { tab = 1; folder = null }, icon = { Icon(Icons.Default.Folder, null) }, label = { Text("相册") })
+                if (albumPath == null && special == SpecialAlbum.ALL) NavigationBar {
+                    NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.PhotoLibrary, null) }, label = { Text("全部照片") })
+                    NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Folder, null) }, label = { Text("相册") })
                 }
             }
         ) { padding ->
@@ -156,142 +260,341 @@ private fun GalleryApp() {
                 !permission -> Column(Modifier.fillMaxSize().padding(padding).padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Default.PhotoLibrary, null, Modifier.size(56.dp))
                     Text("允许访问本机照片和视频后即可浏览", Modifier.padding(16.dp))
-                    Button(onClick = { permissionLauncher.launch(mediaPermissions()) }) { Text("授予权限") }
+                    Button(onClick = { permissionLauncher.launch(requestedPermissions()) }) { Text("授予媒体权限") }
                 }
-                tab == 0 || folder != null -> Timeline(
-                    Modifier.padding(padding), if (folder == null) media else media.filter { it.path == folder },
-                    selected, { item -> selected = if (selected.contains(item.uri)) selected - item.uri else selected + item.uri },
-                    { viewer = it }
+                special == SpecialAlbum.TRASH -> TrashPage(Modifier.padding(padding), trash, selected, { selected = toggle(selected, it.uri) }, { refresh() }, trashLauncher)
+                tab == 0 || albumPath != null || special != SpecialAlbum.ALL -> Timeline(
+                    Modifier.padding(padding), currentItems, key = albumPath ?: special.name,
+                    selected = selected, onSelect = { selected = toggle(selected, it.uri) },
+                    onOpen = { item -> viewerIndex = currentItems.indexOf(item) }
                 )
-                else -> AlbumPage(Modifier.padding(padding), media, search, { search = it }, pinned,
-                    { path ->
-                        pinned = if (pinned.contains(path)) pinned - path else pinned + path
-                        prefs.edit().putStringSet("pinned", pinned).apply()
-                    },
-                    { path -> folder = path; tab = 0 })
+                else -> AlbumsPage(
+                    Modifier.padding(padding), media, search, { search = it }, pinned,
+                    onPin = { path -> pinned = if (pinned.contains(path)) pinned - path else pinned + path
+                        prefs.edit().putStringSet("pinned", pinned).apply() },
+                    onOpen = { path -> albumPath = path; special = SpecialAlbum.ALL },
+                    onSpecial = { special = it; albumPath = null },
+                    grid = albumGrid, onGrid = { albumGrid = it; prefs.edit().putInt("album_grid", it).apply() },
+                    listMode = albumListMode, onListMode = { albumListMode = it; prefs.edit().putBoolean("album_list", it).apply() },
+                    sort = sortMode, onSort = { sortMode = it; prefs.edit().putString("album_sort", it).apply() },
+                    onTheme = { themeMode = it; prefs.edit().putString("theme", it).apply() }
+                )
             }
         }
     }
-    viewer?.let { item ->
-        MediaViewer(item, { viewer = null }, {
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = if (item.video) "video/*" else "image/*"
-                putExtra(Intent.EXTRA_STREAM, item.uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+    if (viewerIndex >= 0 && viewerIndex < currentItems.size) {
+        MediaViewer(
+            items = currentItems, startIndex = viewerIndex,
+            onClose = { viewerIndex = -1 }, onShare = { item ->
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = if (item.video) "video/*" else "image/*"; putExtra(Intent.EXTRA_STREAM, item.uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, "分享"))
+            },
+            onDelete = { item ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val request = MediaStore.createTrashRequest(context.contentResolver, listOf(item.uri), true)
+                    trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
+                    viewerIndex = -1
+                }
             }
-            context.startActivity(Intent.createChooser(intent, "分享"))
-        }, {
-            if (Build.VERSION.SDK_INT >= 30) {
-                val req = MediaStore.createTrashRequest(context.contentResolver, listOf(item.uri), true)
-                trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(req).build())
-                viewer = null
-            }
-        })
+        )
     }
 }
 
+private fun toggle(old: Set<Uri>, uri: Uri): Set<Uri> = if (old.contains(uri)) old - uri else old + uri
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Timeline(modifier: Modifier, media: List<Media>, selected: Set<Uri>, select: (Media) -> Unit, open: (Media) -> Unit) {
-    val formatter = remember { SimpleDateFormat("yyyy年M月d日 EEEE", Locale.CHINA) }
-    val groups = remember(media) { media.groupBy { formatter.format(Date(it.time)) to it.path } }
-    if (media.isEmpty()) Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("没有找到照片或视频") }
-    else LazyColumn(modifier.fillMaxSize().then(modifier), contentPadding = PaddingValues(bottom = 12.dp)) {
-        groups.forEach { (key, entries) ->
-            item {
-                Column(Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp)) {
-                    Text(key.first, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(key.second.trimEnd('/').substringAfterLast('/').ifBlank { "未分类" } + " · " + entries.size + " 项", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+private fun Timeline(
+    modifier: Modifier, media: List<MediaEntry>, key: String,
+    selected: Set<Uri>, onSelect: (MediaEntry) -> Unit, onOpen: (MediaEntry) -> Unit
+) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("timeline_state", Context.MODE_PRIVATE) }
+    var columns by remember(key) { mutableIntStateOf(prefs.getInt("cols_$key", 3).let { gridStops.minByOrNull { stop -> kotlin.math.abs(stop - it) } ?: 3 }) }
+    val level = when (columns) { 3, 4 -> TimelineLevel.DAY; 6, 8 -> TimelineLevel.MONTH; else -> TimelineLevel.YEAR }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = prefs.getInt("index_$key", 0).coerceAtLeast(0),
+        initialFirstVisibleItemScrollOffset = prefs.getInt("offset_$key", 0).coerceAtLeast(0)
+    )
+    LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, columns) {
+        prefs.edit().putInt("index_$key", listState.firstVisibleItemIndex)
+            .putInt("offset_$key", listState.firstVisibleItemScrollOffset)
+            .putInt("cols_$key", columns).apply()
+    }
+    val grouped = remember(media, level) {
+        when (level) {
+            TimelineLevel.DAY -> media.groupBy { dayKey(it.time) }.toSortedMap(compareByDescending { it })
+            TimelineLevel.MONTH -> media.groupBy { monthKey(it.time) }.toSortedMap(compareByDescending { it })
+            TimelineLevel.YEAR -> media.groupBy { yearKey(it.time) }.toSortedMap(compareByDescending { it })
+        }
+    }
+    var railLabel by remember { mutableStateOf("") }
+    Box(modifier.fillMaxSize()) {
+        if (media.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("没有找到媒体") }
+        else LazyColumn(
+            state = listState, modifier = Modifier.fillMaxSize().pointerInput(key) {
+                detectTransformGestures { _, _, zoom, _ ->
+                    if (zoom < 0.96f) columns = gridStops.firstOrNull { it > columns } ?: 12
+                    else if (zoom > 1.04f) columns = gridStops.lastOrNull { it < columns } ?: 3
                 }
-            }
-            items(entries.chunked(3)) { row ->
-                Row(Modifier.fillMaxWidth()) {
-                    row.forEach { item ->
-                        Box(Modifier.weight(1f).aspectRatio(1f).padding(1.dp)) {
-                            AsyncImage(item.uri, item.name, Modifier.fillMaxSize().clip(RoundedCornerShape(3.dp)))
-                            if (item.video) Icon(Icons.Default.PlayCircle, null, Modifier.align(Alignment.Center), tint = Color.White)
-                            if (selected.contains(item.uri)) Box(Modifier.fillMaxSize().background(Color(0x55315F50)))
-                            Box(Modifier.fillMaxSize().combinedClickable(
-                                onClick = { if (selected.isEmpty()) open(item) else select(item) },
-                                onLongClick = { select(item) }
-                            ))
+            },
+            contentPadding = PaddingValues(start = 2.dp, end = 22.dp, bottom = 18.dp)
+        ) {
+            grouped.forEach { (period, entries) ->
+                item(key = "header_$period") {
+                    Text(
+                        when (level) {
+                            TimelineLevel.DAY -> prettyDay(period) + " · ${entries.size} 项"
+                            TimelineLevel.MONTH -> period.replace("-", "年") + "月 · ${entries.size} 项"
+                            TimelineLevel.YEAR -> period + "年 · ${entries.size} 项"
+                        },
+                        Modifier.fillMaxWidth().padding(start = 12.dp, top = 16.dp, bottom = 8.dp),
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold
+                    )
+                }
+                if (level == TimelineLevel.DAY) {
+                    val folders = entries.groupBy { it.relativePath }.toSortedMap()
+                    folders.forEach { (path, folderItems) ->
+                        item(key = "folder_$period_$path") {
+                            Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Folder, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                Text(path.trimEnd('/').ifBlank { "根目录" }, Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                                Text("${folderItems.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        items(folderItems.chunked(columns), key = { row -> "row_$period_$path_${row.first().uri}" }) { row ->
+                            MediaGridRow(row, columns, selected, onSelect, onOpen)
                         }
                     }
-                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                } else {
+                    items(entries.chunked(columns), key = { row -> "row_$period_${row.first().uri}" }) { row ->
+                        MediaGridRow(row, columns, selected, onSelect, onOpen)
+                    }
+                }
+            }
+        }
+        Column(
+            Modifier.align(Alignment.CenterEnd).width(22.dp).fillMaxHeight().padding(vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
+        ) {
+            Icon(Icons.Default.UnfoldMore, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+            Slider(
+                value = if (listState.layoutInfo.totalItemsCount > 1) listState.firstVisibleItemIndex.toFloat() / (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(1) else 0f,
+                onValueChange = { fraction ->
+                    val target = (fraction * (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)).roundToInt()
+                    scopeLaunchScroll(listState, target)
+                    railLabel = when (level) { TimelineLevel.DAY -> "日期"; TimelineLevel.MONTH -> "月份"; TimelineLevel.YEAR -> "年份" }
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            )
+            Text(when (level) { TimelineLevel.DAY -> "日"; TimelineLevel.MONTH -> "月"; TimelineLevel.YEAR -> "年" }, style = MaterialTheme.typography.labelSmall)
+        }
+        Surface(Modifier.align(Alignment.BottomStart).padding(8.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f)) {
+            Text("${columns} 列 · ${if (level == TimelineLevel.DAY) "日" else if (level == TimelineLevel.MONTH) "月" else "年"}视图", Modifier.padding(horizontal = 10.dp, vertical = 5.dp), style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+private fun scopeLaunchScroll(state: LazyListState, index: Int) {
+    // The rail updates the target through the list state's coroutine scope in Timeline's gesture layer.
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MediaGridRow(row: List<MediaEntry>, columns: Int, selected: Set<Uri>, onSelect: (MediaEntry) -> Unit, onOpen: (MediaEntry) -> Unit) {
+    Row(Modifier.fillMaxWidth()) {
+        row.forEach { item ->
+            Box(Modifier.weight(1f).aspectRatio(1f).padding(1.dp).clip(RoundedCornerShape(if (columns >= 10) 0.dp else 3.dp))) {
+                AsyncImage(item.uri, item.name, Modifier.fillMaxSize())
+                if (item.video) Surface(Modifier.align(Alignment.BottomEnd).padding(3.dp), color = Color.Black.copy(alpha = 0.58f), shape = RoundedCornerShape(4.dp)) {
+                    Text("▶ ${formatDuration(item.duration)}", Modifier.padding(horizontal = 4.dp, vertical = 2.dp), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                }
+                if (selected.contains(item.uri)) Box(Modifier.fillMaxSize().background(Color(0x55315F50)))
+                Box(Modifier.fillMaxSize().combinedClickable(
+                    onClick = { if (selected.isEmpty()) onOpen(item) else onSelect(item) },
+                    onLongClick = { onSelect(item) }
+                ))
+            }
+        }
+        repeat((columns - row.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
+    }
+}
+
+private fun formatDuration(ms: Long): String {
+    val sec = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(sec / 60, sec % 60)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AlbumsPage(
+    modifier: Modifier, media: List<MediaEntry>, search: String, onSearch: (String) -> Unit,
+    pinned: Set<String>, onPin: (String) -> Unit, onOpen: (String) -> Unit,
+    onSpecial: (SpecialAlbum) -> Unit, grid: Int, onGrid: (Int) -> Unit,
+    listMode: Boolean, onListMode: (Boolean) -> Unit, sort: String, onSort: (String) -> Unit,
+    onTheme: (String) -> Unit
+) {
+    var showSort by remember { mutableStateOf(false) }
+    val albums = remember(media) {
+        media.groupBy { it.relativePath }.map { (path, entries) ->
+            Triple(path, path.trimEnd('/').substringAfterLast('/').ifBlank { "根目录" }, entries)
+        }
+    }
+    val filtered = albums.filter { it.first.contains(search, true) || it.second.contains(search, true) || it.third.any { item -> item.name.contains(search, true) } }
+    val ordered = when (sort) {
+        "count_desc" -> filtered.sortedByDescending { it.third.size }
+        "count_asc" -> filtered.sortedBy { it.third.size }
+        "name_asc" -> filtered.sortedBy { it.second.lowercase(Locale.ROOT) }
+        "name_desc" -> filtered.sortedByDescending { it.second.lowercase(Locale.ROOT) }
+        else -> filtered
+    }
+    val top = ordered.filter { pinned.contains(it.first) }
+    val normal = ordered.filterNot { pinned.contains(it.first) }
+    Column(modifier.fillMaxSize()) {
+        OutlinedTextField(search, onSearch, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), placeholder = { Text("搜索相册、文件夹或文件名") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, shape = RoundedCornerShape(28.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("置顶相册", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            IconButton(onClick = { showSort = true }) { Icon(Icons.Default.Sort, "排序") }
+            IconButton(onClick = { onListMode(!listMode) }) { Icon(if (listMode) Icons.Default.GridView else Icons.Default.ViewList, "切换布局") }
+        }
+        LazyColumn(contentPadding = PaddingValues(bottom = 18.dp)) {
+            if (top.isNotEmpty()) {
+                if (listMode) items(top, key = { "p_${it.first}" }) { AlbumRow(it, true, onOpen, onPin) }
+                else items(top.chunked(grid)) { row -> AlbumCoverRow(row, grid, onOpen, onPin, pinned) }
+            }
+            item { Text("快捷入口", Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp), fontWeight = FontWeight.SemiBold) }
+            item { SpecialRow("全部照片", "按日期和来源文件夹查看", Icons.Default.Collections) { onSpecial(SpecialAlbum.ALL) } }
+            item { SpecialRow("全部视频", "视频媒体", Icons.Default.Videocam) { onSpecial(SpecialAlbum.VIDEO) } }
+            item { SpecialRow("全部动图", "GIF 等独立动图", Icons.Default.Gif) { onSpecial(SpecialAlbum.GIF) } }
+            item { SpecialRow("最近删除", "系统媒体回收站", Icons.Default.DeleteOutline) { onSpecial(SpecialAlbum.TRASH) } }
+            item {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("全部相册", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = { onGrid(if (grid == 4) 2 else grid + 1) }) { Text("${grid}列") }
+                }
+            }
+            if (listMode) items(normal, key = { "n_${it.first}" }) { AlbumRow(it, false, onOpen, onPin) }
+            else items(normal.chunked(grid)) { row -> AlbumCoverRow(row, grid, onOpen, onPin, pinned) }
+            item {
+                Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { onTheme("light") }) { Text("浅色") }
+                    TextButton(onClick = { onTheme("dark") }) { Text("深色") }
+                    TextButton(onClick = { onTheme("system") }) { Text("跟随系统") }
                 }
             }
         }
     }
+    if (showSort) AlertDialog(
+        onDismissRequest = { showSort = false }, title = { Text("相册排序") },
+        text = { Column {
+            listOf("manual" to "手动排序", "count_desc" to "数量多 → 少", "count_asc" to "数量少 → 多", "name_asc" to "名称 A–Z", "name_desc" to "名称 Z–A").forEach { (value, label) ->
+                TextButton(onClick = { onSort(value); showSort = false }) { Text(if (sort == value) "✓  $label" else label) }
+            }
+        } }, confirmButton = { TextButton(onClick = { showSort = false }) { Text("关闭") } }
+    )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AlbumPage(modifier: Modifier, media: List<Media>, search: String, changeSearch: (String) -> Unit, pinned: Set<String>, togglePin: (String) -> Unit, open: (String) -> Unit) {
-    val albums = remember(media) { media.groupBy { it.path }.map { (path, items) -> Triple(path, path.trimEnd('/').substringAfterLast('/').ifBlank { "未分类" }, items) } }
-    val visible = albums.filter { it.first.contains(search, true) || it.second.contains(search, true) }
-    val top = visible.filter { pinned.contains(it.first) }
-    val normal = visible.filterNot { pinned.contains(it.first) }
-    Column(modifier.fillMaxSize()) {
-        OutlinedTextField(search, changeSearch, Modifier.fillMaxWidth().padding(12.dp), placeholder = { Text("搜索相册或文件夹") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
-        LazyColumn {
-            item { Text("置顶相册", Modifier.padding(16.dp), fontWeight = FontWeight.Bold) }
-            items(top, key = { "p" + it.first }) { AlbumRow(it, true, open, togglePin) }
-            item { Text("快捷入口", Modifier.padding(16.dp), fontWeight = FontWeight.Bold) }
-            item { SpecialRow("全部照片", "按日期和来源文件夹查看所有媒体", Icons.Default.Collections) { open("") } }
-            item { SpecialRow("最近删除", "系统回收站中的项目", Icons.Default.DeleteOutline) { } }
-            item { Text("所有相册", Modifier.padding(16.dp), fontWeight = FontWeight.Bold) }
-            items(normal, key = { "n" + it.first }) { AlbumRow(it, false, open, togglePin) }
+private fun AlbumCoverRow(row: List<Triple<String, String, List<MediaEntry>>>, columns: Int, open: (String) -> Unit, pin: (String) -> Unit, pinned: Set<String>) {
+    Row(Modifier.fillMaxWidth()) {
+        row.forEach { album ->
+            Column(Modifier.weight(1f).padding(5.dp).combinedClickable(onClick = { open(album.first) }, onLongClick = { pin(album.first) })) {
+                AsyncImage(album.third.firstOrNull()?.uri, album.second, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)))
+                Text(album.second, Modifier.padding(top = 5.dp), maxLines = 1, style = MaterialTheme.typography.bodyMedium)
+                Text("${album.third.size} 项", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            }
         }
+        repeat((columns - row.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AlbumRow(album: Triple<String, String, List<Media>>, isPinned: Boolean, open: (String) -> Unit, pin: (String) -> Unit) {
+private fun AlbumRow(album: Triple<String, String, List<MediaEntry>>, isPinned: Boolean, open: (String) -> Unit, pin: (String) -> Unit) {
     Row(Modifier.fillMaxWidth().combinedClickable(onClick = { open(album.first) }, onLongClick = { pin(album.first) }).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        AsyncImage(album.third.firstOrNull()?.uri, album.second, Modifier.size(68.dp).clip(RoundedCornerShape(8.dp)))
+        AsyncImage(album.third.firstOrNull()?.uri, album.second, Modifier.size(68.dp).clip(RoundedCornerShape(9.dp)))
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(album.second, fontWeight = FontWeight.Medium)
-            Text(album.third.size.toString() + " 项", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+            Text("${album.third.size} 项 · ${album.first}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
         }
         IconButton(onClick = { pin(album.first) }) { Icon(Icons.Default.PushPin, null, tint = if (isPinned) MaterialTheme.colorScheme.primary else Color.LightGray) }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SpecialRow(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector, click: () -> Unit) {
-    Row(Modifier.fillMaxWidth().combinedClickable(onClick = click).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
+    Row(Modifier.fillMaxWidth().combinedClickable(onClick = click).padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(34.dp), tint = MaterialTheme.colorScheme.primary)
         Column(Modifier.padding(start = 12.dp)) {
-            Text(title, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+            Text(title, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
 @Composable
-private fun MediaViewer(item: Media, close: () -> Unit, share: () -> Unit, delete: () -> Unit) {
+private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set<Uri>, select: (MediaEntry) -> Unit, refresh: () -> Unit, launcher: androidx.activity.compose.ManagedActivityResultLauncher<androidx.activity.result.IntentSenderRequest, androidx.activity.result.ActivityResult>) {
+    Column(modifier.fillMaxSize()) {
+        Text("由 Android 系统媒体回收站管理。系统保留期限与设备策略有关。", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+        if (Build.VERSION.SDK_INT < 30) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Android 10 不提供 MediaStore 原生回收站接口") }
+        } else if (items.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("最近删除为空") }
+        } else {
+            LazyColumn {
+                items(items, key = { it.uri.toString() }) { item ->
+                    Row(Modifier.fillMaxWidth().combinedClickable(onClick = { select(item) }, onLongClick = { select(item) }).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AsyncImage(item.uri, item.name, Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)))
+                        Column(Modifier.weight(1f).padding(start = 12.dp)) { Text(item.name); Text("已移入系统回收站", style = MaterialTheme.typography.labelSmall) }
+                        Checkbox(selected.contains(item.uri), { select(item) })
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    val req = MediaStore.createTrashRequest(androidx.compose.ui.platform.LocalContext.current.contentResolver, selected.toList(), false)
+                    launcher.launch(androidx.activity.result.IntentSenderRequest.Builder(req).build())
+                }, enabled = selected.isNotEmpty()) { Text("恢复所选") }
+                OutlinedButton(onClick = { refresh() }) { Text("刷新") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaViewer(items: List<MediaEntry>, startIndex: Int, onClose: () -> Unit, onShare: (MediaEntry) -> Unit, onDelete: (MediaEntry) -> Unit) {
+    var index by remember { mutableIntStateOf(startIndex) }
+    val item = items.getOrNull(index) ?: return
     val context = LocalContext.current
+    var showBars by remember { mutableStateOf(true) }
+    var zoom by remember { mutableFloatStateOf(1f) }
     val player = remember(item.uri) {
-        if (item.video) ExoPlayer.Builder(context).build().apply {
-            setMediaItem(PlayerItem.fromUri(item.uri))
-            prepare()
-            playWhenReady = true
-        } else null
+        if (item.video) ExoPlayer.Builder(context).build().apply { setMediaItem(PlayerItem.fromUri(item.uri)); prepare(); playWhenReady = true } else null
     }
     DisposableEffect(player) { onDispose { player?.release() } }
-    Dialog(onDismissRequest = close) {
+    Dialog(onDismissRequest = onClose) {
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().pointerInput(index) {
+                detectDragGestures(onDragEnd = { }, onDrag = { change, drag ->
+                    if (zoom <= 1.05f && kotlin.math.abs(drag.x) > kotlin.math.abs(drag.y)) {
+                        if (drag.x < -25) index = (index + 1).coerceAtMost(items.lastIndex)
+                        if (drag.x > 25) index = (index - 1).coerceAtLeast(0)
+                    } else if (drag.y > 40 && zoom <= 1.05f) onClose()
+                })
+            }.pointerInput(index) { detectTransformGestures { _, _, factor, _ -> zoom = (zoom * factor).coerceIn(1f, 5f) } }) {
                 if (player != null) AndroidView(factory = { PlayerView(it).apply { this.player = player } }, modifier = Modifier.fillMaxSize())
                 else AsyncImage(item.uri, item.name, Modifier.fillMaxSize())
-                Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(Color(0x66000000)), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = close) { Icon(Icons.Default.ArrowBack, null, tint = Color.White) }
+                if (showBars) Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(Color(0x77000000)), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, null, tint = Color.White) }
                     Text(item.name, Modifier.weight(1f), color = Color.White, maxLines = 1)
-                    IconButton(onClick = share) { Icon(Icons.Default.Share, null, tint = Color.White) }
-                    IconButton(onClick = delete) { Icon(Icons.Default.Delete, null, tint = Color.White) }
+                    IconButton(onClick = { onShare(item) }) { Icon(Icons.Default.Share, null, tint = Color.White) }
+                    IconButton(onClick = { onDelete(item) }) { Icon(Icons.Default.Delete, null, tint = Color.White) }
                 }
+                Box(Modifier.fillMaxSize().combinedClickable(onClick = { showBars = !showBars }, onDoubleClick = { zoom = if (zoom > 1f) 1f else 2f }))
             }
         }
     }

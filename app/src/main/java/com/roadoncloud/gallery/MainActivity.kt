@@ -292,6 +292,16 @@ private fun GalleryApp() {
         protectedPaths = stored[GallerySettingKeys.protectedPaths] ?: emptySet()
         sortMode = stored[GallerySettingKeys.albumSort] ?: "manual"
         themeMode = stored[GallerySettingKeys.theme] ?: "system"
+        if (activeMoveWorkId == null) {
+            val savedWorkId = stored[GallerySettingKeys.activeMoveWorkId]
+            val restoredWorkId = savedWorkId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+            if (restoredWorkId != null) {
+                activeMoveWorkId = restoredWorkId
+                moveBusy = true
+                showMoveDialog = true
+                moveMessage = "正在恢复后台移动任务状态…"
+            }
+        }
         if (!routeRestored) {
             tab = (stored[GallerySettingKeys.activeTab] ?: 0).coerceIn(0, 1)
             albumPath = stored[GallerySettingKeys.activeAlbumPath]
@@ -396,7 +406,10 @@ private fun GalleryApp() {
                     moveProgress = 0f
                     moveProgressText = "正在等待后台任务启动…"
                     recentMoveTargets = (listOf(target.trim().trim('/') + "/") + recentMoveTargets).distinct().take(8)
-                    context.gallerySettings.edit { it[GallerySettingKeys.recentMoveTargets] = recentMoveTargets.joinToString("\n") }
+                    context.gallerySettings.edit { prefs ->
+                        prefs[GallerySettingKeys.recentMoveTargets] = recentMoveTargets.joinToString("\n")
+                        prefs[GallerySettingKeys.activeMoveWorkId] = request.id.toString()
+                    }
                     selected = emptySet()
                     moveMessage = "已提交后台移动任务，共 " + entries.size + " 项。可在此窗口查看实时进度。"
                 } catch (error: Exception) {
@@ -439,7 +452,14 @@ private fun GalleryApp() {
                 withContext(Dispatchers.IO) {
                     WorkManager.getInstance(context).getWorkInfoById(workId).get()
                 }
-            }.getOrNull() ?: break
+            }.getOrNull()
+            if (info == null) {
+                moveBusy = false
+                moveMessage = "后台移动任务记录不存在，原文件不会因此被删除。"
+                activeMoveWorkId = null
+                context.gallerySettings.edit { it.remove(GallerySettingKeys.activeMoveWorkId) }
+                break
+            }
             val completed = info.progress.getInt("completed", 0)
             val total = info.progress.getInt("total", 0)
             if (total > 0) {
@@ -460,6 +480,7 @@ private fun GalleryApp() {
                     moveMessage = "后台移动任务未能完成（${info.state}）。未成功移动的原文件会保留，请检查权限后重试。"
                 }
                 activeMoveWorkId = null
+                context.gallerySettings.edit { it.remove(GallerySettingKeys.activeMoveWorkId) }
                 refresh()
                 break
             }
@@ -1100,6 +1121,7 @@ private fun AlbumsPage(
     val customFolderDao = remember(context) { GalleryDatabase.get(context).customFolderDao() }
     val albumMetadata by albumDao.observeAll().collectAsState(initial = emptyList())
     val customFolders by customFolderDao.observeAll().collectAsState(initial = emptyList())
+    val filteredCustomFolders = customFolders.filter { it.displayName.contains(search, true) || it.documentUri.contains(search, true) }
     var customFolderRenameTarget by remember { mutableStateOf<CustomFolderEntity?>(null) }
     var customFolderRenameDraft by remember { mutableStateOf("") }
     var customFolderDeleteTarget by remember { mutableStateOf<CustomFolderEntity?>(null) }
@@ -1302,9 +1324,9 @@ private fun AlbumsPage(
             IconButton(onClick = { onListMode(!listMode) }) { Icon(if (listMode) Icons.Default.GridView else Icons.Default.ViewList, "切换布局") }
         }
         LazyColumn(contentPadding = PaddingValues(bottom = 18.dp)) {
-            if (customFolders.isNotEmpty()) {
+            if (filteredCustomFolders.isNotEmpty()) {
                 item { Text("自建文件夹", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp), fontWeight = FontWeight.SemiBold) }
-                items(customFolders, key = { "custom_" + it.documentUri }) { folder ->
+                items(filteredCustomFolders, key = { "custom_" + it.documentUri }) { folder ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Folder, null, Modifier.padding(horizontal = 8.dp), tint = MaterialTheme.colorScheme.primary)
                         Column(Modifier.weight(1f)) {
@@ -1743,7 +1765,7 @@ private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set
     var confirmDelete by remember { mutableStateOf(false) }
     var deleteAll by remember { mutableStateOf(false) }
     Column(modifier.fillMaxSize()) {
-        Text("由 Android 系统媒体回收站管理。系统保留期限与设备策略有关。", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+        Text("最近删除由 Android 系统媒体回收站管理，通常保留 30 天，到期后由系统自动清理；也可以提前恢复或永久删除。", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
         if (deletableItems.size != items.size) Text("有 ${items.size - deletableItems.size} 项来自受保护文件夹，已排除在永久删除和清空操作之外。", Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         if (Build.VERSION.SDK_INT < 30) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Android 10 不提供 MediaStore 原生回收站接口") }
@@ -1852,7 +1874,18 @@ private fun MediaViewer(
             Box(
                 Modifier.fillMaxSize().pointerInput(index, item.uri) {
                     detectTransformGestures { centroid, pan, zoomChange, _ ->
-                        if (item.video) return@detectTransformGestures
+                        if (item.video) {
+                            swipeX += pan.x
+                            swipeY += pan.y
+                            if (!swipeHandled && abs(swipeX) > 95f && abs(swipeX) > abs(swipeY) * 1.2f) {
+                                index = (index + if (swipeX < 0f) 1 else -1).coerceIn(0, items.lastIndex)
+                                swipeHandled = true
+                            } else if (!swipeHandled && swipeY > 135f && swipeY > abs(swipeX) * 1.2f) {
+                                onClose()
+                                swipeHandled = true
+                            }
+                            return@detectTransformGestures
+                        }
                         val oldScale = scale
                         val newScale = (oldScale * zoomChange).coerceIn(1f, 5f)
                         if (newScale > 1.015f || oldScale > 1.015f) {

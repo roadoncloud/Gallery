@@ -78,6 +78,7 @@ object GallerySettingKeys {
     val activeAlbumPath = stringPreferencesKey("active_album_path")
     val activeSpecial = stringPreferencesKey("active_special")
     val showAllPhotosFromAlbums = booleanPreferencesKey("show_all_photos_from_albums")
+    val activeMoveWorkId = stringPreferencesKey("active_move_work_id")
 
     fun timelineColumns(key: String) = intPreferencesKey("cols_$key")
     fun timelineIndex(key: String) = intPreferencesKey("index_$key")

@@ -66,6 +66,8 @@ import kotlinx.coroutines.flow.first
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -215,6 +217,7 @@ private fun GalleryApp() {
     var viewerIndex by remember { mutableIntStateOf(-1) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var moveBusy by remember { mutableStateOf(false) }
+    var refreshJob by remember { mutableStateOf<Job?>(null) }
     var moveProgress by remember { mutableFloatStateOf(0f) }
     var moveProgressText by remember { mutableStateOf("") }
     var moveMessage by remember { mutableStateOf("") }
@@ -239,7 +242,11 @@ private fun GalleryApp() {
     }
     fun refresh() {
         if (!permission) return
-        scope.launch {
+        // Permission grant, ON_RESUME and MediaStore observers can fire together.
+        // Collapse bursts into one scan instead of launching several full EXIF passes.
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            delay(120L)
             val result = withContext(Dispatchers.IO) {
                 scanMedia(context) to scanMedia(context, true)
             }

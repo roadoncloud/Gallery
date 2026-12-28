@@ -143,8 +143,11 @@ private fun captureTime(context: Context, uri: Uri, taken: Long, modified: Long,
     return if (modified > 0L) modified * 1000L else 0L
 }
 
-private fun scanMedia(context: Context, trashed: Boolean = false, cachedByUri: Map<String, MediaIndexEntity> = emptyMap()): List<MediaEntry> {
+private data class MediaScanResult(val entries: List<MediaEntry>, val complete: Boolean)
+
+private fun scanMedia(context: Context, trashed: Boolean = false, cachedByUri: Map<String, MediaIndexEntity> = emptyMap()): MediaScanResult {
     val output = mutableListOf<MediaEntry>()
+    var complete = true
     fun read(collection: Uri, isVideo: Boolean) {
         val columns = arrayOf(
             MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
@@ -195,11 +198,20 @@ private fun scanMedia(context: Context, trashed: Boolean = false, cachedByUri: M
                     )
                 }
             }
-        } catch (_: SecurityException) { }
+        } catch (_: SecurityException) {
+            // Partial media access may deny one collection while allowing the other.
+            // Never prune cached rows when either collection could not be queried.
+            complete = false
+        } catch (_: Exception) {
+            complete = false
+        }
     }
     read(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false)
     read(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
-    return output.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
+    return MediaScanResult(
+        output.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath }),
+        complete
+    )
 }
 
 private fun naturalKey(value: String): String = value.lowercase(Locale.ROOT).replace(Regex("\\d+")) {
@@ -279,15 +291,15 @@ private fun GalleryApp() {
             val result = withContext(Dispatchers.IO) {
                 scanMedia(context, cachedByUri = cachedByUri) to scanMedia(context, true)
             }
-            media = result.first
-            trash = result.second
-            withContext(Dispatchers.IO) {
+            media = result.first.entries
+            trash = result.second.entries
+            if (result.first.complete) withContext(Dispatchers.IO) {
                 // Mark existing rows in bounded batches so large libraries never exceed
                 // SQLite's bind-parameter limit. Only changed/new rows are rewritten.
-                result.first.map { it.uri.toString() }.chunked(400).forEach { batch ->
+                result.first.entries.map { it.uri.toString() }.chunked(400).forEach { batch ->
                     mediaIndexDao.markSeen(batch, generation)
                 }
-                val changedRows = result.first.filter { entry ->
+                val changedRows = result.first.entries.filter { entry ->
                     val old = cachedByUri[entry.uri.toString()]
                     old == null || old.name != entry.name || old.relativePath != entry.relativePath ||
                         old.time != entry.time || old.video != entry.video || old.gif != entry.gif ||

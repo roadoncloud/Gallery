@@ -97,12 +97,25 @@ class MediaMoveTransaction(private val context: Context) {
     }
 
     private fun querySize(uri: Uri): Long {
-        resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val index = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (index >= 0 && !cursor.isNull(index)) return cursor.getLong(index)
+        try {
+            resolver.query(uri, arrayOf(MediaStore.MediaColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    if (index >= 0 && !cursor.isNull(index)) {
+                        val size = cursor.getLong(index)
+                        if (size > 0L) return size
+                    }
+                }
             }
-        }
+        } catch (_: Exception) { }
+        try {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (index >= 0 && !cursor.isNull(index)) return cursor.getLong(index)
+                }
+            }
+        } catch (_: Exception) { }
         return -1L
     }
 

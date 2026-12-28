@@ -259,7 +259,7 @@ private fun GalleryApp() {
                                 }) { Icon(Icons.Default.Share, "分享") }
                                 IconButton(onClick = {
                                     if (Build.VERSION.SDK_INT >= 30) {
-                                        val request = MediaStore.createTrashRequest(context.contentResolver, selected.toList(), true)
+                                        val request = MediaStore.createTrashRequest(context.contentResolver, media.filter { selected.contains(it.uri) && it.relativePath !in protectedPaths }.map { it.uri }, true)
                                         trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
                                     }
                                 }) { Icon(Icons.Default.Delete, "移至最近删除") }

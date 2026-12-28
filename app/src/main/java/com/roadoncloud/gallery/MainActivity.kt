@@ -558,6 +558,7 @@ private fun SpecialRow(title: String, subtitle: String, icon: androidx.compose.u
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set<Uri>, select: (MediaEntry) -> Unit, refresh: () -> Unit, launcher: androidx.activity.compose.ManagedActivityResultLauncher<androidx.activity.result.IntentSenderRequest, androidx.activity.result.ActivityResult>) {
     val context = LocalContext.current

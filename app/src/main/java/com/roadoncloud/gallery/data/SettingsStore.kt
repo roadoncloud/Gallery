@@ -2,6 +2,7 @@ package com.roadoncloud.gallery.data
 
 import android.content.Context
 import androidx.datastore.migrations.SharedPreferencesMigration
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -18,8 +19,8 @@ val Context.gallerySettings by preferencesDataStore(
     name = "gallery_settings",
     produceMigrations = { context ->
         listOf(
-            SharedPreferencesMigration(context, "gallery_v14"),
-            SharedPreferencesMigration(context, "timeline_state")
+            SharedPreferencesMigration<Preferences>(context, "gallery_v14"),
+            SharedPreferencesMigration<Preferences>(context, "timeline_state")
         )
     }
 )

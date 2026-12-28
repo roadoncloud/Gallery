@@ -33,6 +33,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -603,35 +604,134 @@ private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MediaViewer(items: List<MediaEntry>, startIndex: Int, onClose: () -> Unit, onShare: (MediaEntry) -> Unit, onDelete: (MediaEntry) -> Unit) {
-    var index by remember { mutableIntStateOf(startIndex) }
+private fun MediaViewer(
+    items: List<MediaEntry>,
+    startIndex: Int,
+    onClose: () -> Unit,
+    onShare: (MediaEntry) -> Unit,
+    onDelete: (MediaEntry) -> Unit
+) {
+    var index by remember { mutableIntStateOf(startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))) }
     val item = items.getOrNull(index) ?: return
     val context = LocalContext.current
     var showBars by remember { mutableStateOf(true) }
-    var zoom by remember { mutableFloatStateOf(1f) }
+    var scale by remember(item.uri) { mutableFloatStateOf(1f) }
+    var offsetX by remember(item.uri) { mutableFloatStateOf(0f) }
+    var offsetY by remember(item.uri) { mutableFloatStateOf(0f) }
+    var swipeX by remember(item.uri) { mutableFloatStateOf(0f) }
+    var swipeY by remember(item.uri) { mutableFloatStateOf(0f) }
+    var swipeHandled by remember(item.uri) { mutableStateOf(false) }
+
     val player = remember(item.uri) {
-        if (item.video) ExoPlayer.Builder(context).build().apply { setMediaItem(PlayerItem.fromUri(item.uri)); prepare(); playWhenReady = true } else null
+        if (item.video) ExoPlayer.Builder(context).build().apply {
+            setMediaItem(PlayerItem.fromUri(item.uri))
+            prepare()
+            playWhenReady = true
+        } else null
     }
     DisposableEffect(player) { onDispose { player?.release() } }
+
     Dialog(onDismissRequest = onClose) {
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
-            Box(Modifier.fillMaxSize().pointerInput(index) {
-                detectDragGestures(onDragEnd = { }, onDrag = { change, drag ->
-                    if (zoom <= 1.05f && kotlin.math.abs(drag.x) > kotlin.math.abs(drag.y)) {
-                        if (drag.x < -25) index = (index + 1).coerceAtMost(items.lastIndex)
-                        if (drag.x > 25) index = (index - 1).coerceAtLeast(0)
-                    } else if (drag.y > 40 && zoom <= 1.05f) onClose()
-                })
-            }.pointerInput(index) { detectTransformGestures { _, _, factor, _ -> zoom = (zoom * factor).coerceIn(1f, 5f) } }) {
-                if (player != null) AndroidView(factory = { PlayerView(it).apply { this.player = player } }, modifier = Modifier.fillMaxSize())
-                else AsyncImage(item.uri, item.name, Modifier.fillMaxSize())
-                if (showBars) Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(Color(0x77000000)), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, null, tint = Color.White) }
-                    Text(item.name, Modifier.weight(1f), color = Color.White, maxLines = 1)
-                    IconButton(onClick = { onShare(item) }) { Icon(Icons.Default.Share, null, tint = Color.White) }
-                    IconButton(onClick = { onDelete(item) }) { Icon(Icons.Default.Delete, null, tint = Color.White) }
+            Box(
+                Modifier.fillMaxSize().pointerInput(index, item.uri) {
+                    detectTransformGestures { centroid, pan, zoomChange, _ ->
+                        if (item.video) return@detectTransformGestures
+                        val oldScale = scale
+                        val newScale = (oldScale * zoomChange).coerceIn(1f, 5f)
+                        if (newScale > 1.015f || oldScale > 1.015f) {
+                            val center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
+                            val focal = centroid - center
+                            val ratio = newScale / oldScale
+                            var nextX = (offsetX + focal.x) * ratio - focal.x + pan.x
+                            var nextY = (offsetY + focal.y) * ratio - focal.y + pan.y
+                            val maxX = (size.width * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                            val maxY = (size.height * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                            nextX = nextX.coerceIn(-maxX, maxX)
+                            nextY = nextY.coerceIn(-maxY, maxY)
+                            scale = newScale
+                            offsetX = if (newScale <= 1.015f) 0f else nextX
+                            offsetY = if (newScale <= 1.015f) 0f else nextY
+                            swipeX = 0f
+                            swipeY = 0f
+                            swipeHandled = false
+                        } else {
+                            swipeX += pan.x
+                            swipeY += pan.y
+                            if (!swipeHandled && kotlin.math.abs(swipeX) > 95f && kotlin.math.abs(swipeX) > kotlin.math.abs(swipeY) * 1.2f) {
+                                index = (index + if (swipeX < 0f) 1 else -1).coerceIn(0, items.lastIndex)
+                                swipeHandled = true
+                            } else if (!swipeHandled && swipeY > 135f && swipeY > kotlin.math.abs(swipeX) * 1.2f) {
+                                onClose()
+                                swipeHandled = true
+                            }
+                        }
+                    }
                 }
-                Box(Modifier.fillMaxSize().pointerInput(index) { detectTapGestures(onTap = { showBars = !showBars }, onDoubleTap = { zoom = if (zoom > 1f) 1f else 2f }) })
+            ) {
+                if (player != null) {
+                    AndroidView(
+                        factory = { PlayerView(it).apply { this.player = player; useController = true } },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(Modifier.align(Alignment.Center).padding(top = 54.dp).size(1.dp))
+                } else {
+                    AsyncImage(
+                        model = item.uri,
+                        contentDescription = item.name,
+                        modifier = Modifier.fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offsetX
+                                translationY = offsetY
+                            }
+                            .pointerInput(item.uri) {
+                                detectTapGestures(
+                                    onTap = { showBars = !showBars },
+                                    onDoubleTap = {
+                                        if (scale > 1.015f) {
+                                            scale = 1f
+                                            offsetX = 0f
+                                            offsetY = 0f
+                                        } else {
+                                            scale = 2f
+                                            offsetX = 0f
+                                            offsetY = 0f
+                                        }
+                                    }
+                                )
+                            }
+                    )
+                }
+                if (showBars) {
+                    Row(
+                        Modifier.align(Alignment.TopStart).fillMaxWidth()
+                            .background(Color(0x77000000)),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onClose) {
+                            Icon(Icons.Default.ArrowBack, null, tint = Color.White)
+                        }
+                        Text(item.name, Modifier.weight(1f), color = Color.White, maxLines = 1)
+                        IconButton(onClick = { onShare(item) }) {
+                            Icon(Icons.Default.Share, null, tint = Color.White)
+                        }
+                        IconButton(onClick = { onDelete(item) }) {
+                            Icon(Icons.Default.Delete, null, tint = Color.White)
+                        }
+                    }
+                }
+                if (!item.video && scale > 1.015f && showBars) {
+                    Text(
+                        "${(scale * 100).toInt()}%",
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp)
+                            .background(Color(0x77000000), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
             }
         }
     }

@@ -96,7 +96,7 @@ class MediaMoveTransaction(private val context: Context) {
                 return@withContext MoveOutcome.Partial(
                     destination, source,
                     "文件已复制并校验，等待 Android 系统授权删除原文件",
-                    error.userAction.actionIntent
+                    error.userAction.actionIntent.intentSender
                 )
             } catch (_: SecurityException) {
                 0

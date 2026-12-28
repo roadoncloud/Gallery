@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -691,7 +692,8 @@ private fun AlbumsPage(
         prefs.edit().putString("album_covers", json.toString()).apply()
     }
     fun moveAlbum(path: String, direction: Int) {
-        val paths = ordered.map { it.first }.toMutableList()
+        val ranks = manualOrder.withIndex().associate { it.value to it.index }
+        val paths = albums.map { it.first }.sortedBy { ranks[it] ?: Int.MAX_VALUE }.toMutableList()
         val index = paths.indexOf(path)
         val next = index + direction
         if (index < 0 || next !in paths.indices) return
@@ -836,7 +838,7 @@ private fun AlbumCoverRow(
         row.forEach { album ->
             Column(
                 Modifier.weight(1f).padding(5.dp)
-                    .combinedClickable(onClick = { open(album.first) }, onLongClick = { pin(album.first) })
+                    .clickable { open(album.first) }
                     .pointerInput(album.first, columns) {
                         var dragX = 0f
                         var dragY = 0f
@@ -868,6 +870,9 @@ private fun AlbumCoverRow(
                     IconButton(onClick = { chooseCover(album.first) }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.Image, "更换封面", Modifier.size(17.dp))
                     }
+                    IconButton(onClick = { pin(album.first) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.PushPin, "置顶", Modifier.size(17.dp), tint = if (pinned.contains(album.first)) MaterialTheme.colorScheme.primary else Color.LightGray)
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${album.third.size} 项", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
@@ -889,7 +894,7 @@ private fun AlbumRow(
 ) {
     Row(
         Modifier.fillMaxWidth()
-            .combinedClickable(onClick = { open(album.first) }, onLongClick = { pin(album.first) })
+            .clickable { open(album.first) }
             .pointerInput(album.first) {
                 var dragY = 0f
                 detectDragGesturesAfterLongPress(

@@ -185,6 +185,7 @@ private fun prettyDay(key: String): String = try {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryApp() {
+    val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("gallery_v14", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
     var permission by remember { mutableStateOf(hasAnyMediaAccess(context)) }
@@ -711,7 +712,6 @@ private fun AlbumsPage(
             renameStatus = "系统未授予文件夹重命名权限，原文件未修改。"
         }
     }
-    val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("gallery_v14", Context.MODE_PRIVATE) }
     var aliases by remember {
         mutableStateOf(runCatching {
@@ -819,7 +819,7 @@ private fun AlbumsPage(
             if (listMode) items(normal, key = { "n_${it.first}" }) { AlbumRow(it, false, onOpen, onPin, { path ->
                 renamePath = path
                 aliasDraft = aliases[path].orEmpty()
-            }, { path -> coverTargetPath = path }, { path, direction -> moveAlbum(path, direction) }, covers[it.first]) }
+            }, { path -> coverTargetPath = path }, { path -> deleteTargetPath = path }, { path, direction -> moveAlbum(path, direction) }, covers[it.first]) }
             else items(normal.chunked(grid)) { row -> AlbumCoverRow(row, grid, onOpen, onPin, pinned, { path ->
                 renamePath = path
                 aliasDraft = aliases[path].orEmpty()

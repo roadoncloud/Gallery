@@ -71,6 +71,9 @@ interface MediaIndexDao {
     @Query("SELECT COALESCE(MAX(scanGeneration), 0) FROM media_index")
     suspend fun maxGeneration(): Long
 
+    @Query("UPDATE media_index SET scanGeneration = :generation WHERE uri IN (:uris)")
+    suspend fun markSeen(uris: List<String>, generation: Long)
+
     @Query("DELETE FROM media_index WHERE scanGeneration != :generation")
     suspend fun deleteNotSeen(generation: Long)
 

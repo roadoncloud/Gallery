@@ -538,6 +538,7 @@ private fun SpecialRow(title: String, subtitle: String, icon: androidx.compose.u
 
 @Composable
 private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set<Uri>, select: (MediaEntry) -> Unit, refresh: () -> Unit, launcher: androidx.activity.compose.ManagedActivityResultLauncher<androidx.activity.result.IntentSenderRequest, androidx.activity.result.ActivityResult>) {
+    val context = LocalContext.current
     Column(modifier.fillMaxSize()) {
         Text("由 Android 系统媒体回收站管理。系统保留期限与设备策略有关。", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
         if (Build.VERSION.SDK_INT < 30) {

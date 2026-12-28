@@ -83,6 +83,14 @@ private data class MediaEntry(
     val width: Long, val height: Long, val mime: String
 )
 
+private fun isProtectedPath(path: String, protectedPaths: Set<String>): Boolean {
+    val normalized = path.trim('/').let { if (it.isBlank()) "" else "$it/" }
+    return normalized.isNotBlank() && protectedPaths.any { protected ->
+        val protectedPrefix = protected.trim('/').let { if (it.isBlank()) "" else "$it/" }
+        protectedPrefix.isNotBlank() && normalized.startsWith(protectedPrefix)
+    }
+}
+
 private enum class SpecialAlbum { ALL, VIDEO, GIF, TRASH }
 private enum class TimelineLevel { DAY, MONTH, YEAR }
 private val gridStops = listOf(3, 4, 6, 8, 10, 12)
@@ -321,7 +329,7 @@ private fun GalleryApp() {
         albumPath != null -> media.filter { it.relativePath == albumPath }
         else -> media
     }
-    val selectedTrashTargets = media.filter { selected.contains(it.uri) && it.relativePath !in protectedPaths }.map { it.uri }
+    val selectedTrashTargets = media.filter { selected.contains(it.uri) && !isProtectedPath(it.relativePath, protectedPaths) }.map { it.uri }
     val dark = when (themeMode) {
         "dark" -> true
         "light" -> false
@@ -465,15 +473,18 @@ private fun GalleryApp() {
     if (showMoveDialog) {
         val selectedEntries = media.filter { selected.contains(it.uri) && it.relativePath !in protectedPaths }
         MoveTargetDialog(
-            folders = media.map { it.relativePath }.filter { it.isNotBlank() }.distinct().sorted(),
-            recentFolders = recentMoveTargets,
+            folders = media.map { it.relativePath }.filter { it.isNotBlank() && !isProtectedPath(it, protectedPaths) }.distinct().sorted(),
+            recentFolders = recentMoveTargets.filterNot { isProtectedPath(it, protectedPaths) },
+            protectedPaths = protectedPaths,
             busy = moveBusy,
             message = moveMessage,
             progress = moveProgress,
             progressText = moveProgressText,
             onDismiss = { if (!moveBusy) showMoveDialog = false },
             onMove = { target ->
-                if (!moveBusy && selectedEntries.isNotEmpty()) scope.launch {
+                if (isProtectedPath(target, protectedPaths)) {
+                    moveMessage = "该目标位于受保护文件夹中，不能移动到此处。"
+                } else if (!moveBusy && selectedEntries.isNotEmpty()) scope.launch {
                     moveBusy = true
                     moveProgress = 0f
                     moveProgressText = "准备移动 ${selectedEntries.size} 项"
@@ -552,6 +563,7 @@ private fun GalleryApp() {
 private fun MoveTargetDialog(
     folders: List<String>,
     recentFolders: List<String>,
+    protectedPaths: Set<String>,
     busy: Boolean,
     message: String,
     progress: Float,
@@ -560,9 +572,9 @@ private fun MoveTargetDialog(
     onMove: (String) -> Unit
 ) {
     var searchText by remember { mutableStateOf("") }
-    var targetPath by remember { mutableStateOf(recentFolders.firstOrNull().orEmpty()) }
-    val filtered = remember(folders, searchText) {
-        folders.filter { it.contains(searchText.trim(), ignoreCase = true) }
+    var targetPath by remember(recentFolders, protectedPaths) { mutableStateOf(recentFolders.firstOrNull { !isProtectedPath(it, protectedPaths) }.orEmpty()) }
+    val filtered = remember(folders, searchText, protectedPaths) {
+        folders.filter { !isProtectedPath(it, protectedPaths) && it.contains(searchText.trim(), ignoreCase = true) }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -577,9 +589,10 @@ private fun MoveTargetDialog(
                     placeholder = { Text("搜索已有文件夹") },
                     leadingIcon = { Icon(Icons.Default.Search, null) }
                 )
-                if (recentFolders.isNotEmpty()) {
+                val availableRecentFolders = recentFolders.filterNot { isProtectedPath(it, protectedPaths) }
+                if (availableRecentFolders.isNotEmpty()) {
                     Text("最近使用", Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium)
-                    recentFolders.forEach { folder ->
+                    availableRecentFolders.forEach { folder ->
                         TextButton(
                             onClick = { targetPath = folder },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
@@ -1171,13 +1184,13 @@ private fun AlbumsPage(
                 Column {
                     Text("文件夹：$deleteTargetPath")
                     Text("此操作会将其中 ${target?.third?.size ?: 0} 项媒体移入系统最近删除，不会直接永久删除。")
-                    if (deleteTargetPath in protectedPaths) Text("该文件夹已受保护，不能删除。", color = MaterialTheme.colorScheme.error)
+                    if (isProtectedPath(deleteTargetPath.orEmpty(), protectedPaths)) Text("该文件夹或其上级目录已受保护，不能删除。", color = MaterialTheme.colorScheme.error)
                     if (Build.VERSION.SDK_INT < 30) Text("当前 Android 版本不支持此应用内回收站操作。")
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = target != null && target.third.isNotEmpty() && deleteTargetPath !in protectedPaths && Build.VERSION.SDK_INT >= 30,
+                    enabled = target != null && target.third.isNotEmpty() && !isProtectedPath(deleteTargetPath.orEmpty(), protectedPaths) && Build.VERSION.SDK_INT >= 30,
                     onClick = {
                         val entries = target?.third.orEmpty()
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

@@ -185,7 +185,6 @@ private fun prettyDay(key: String): String = try {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryApp() {
-    val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("gallery_v14", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
     var permission by remember { mutableStateOf(hasAnyMediaAccess(context)) }
@@ -655,8 +654,37 @@ private fun AlbumsPage(
     protectedPaths: Set<String>, onProtectionChange: (String, Boolean) -> Unit,
     onFolderChanged: () -> Unit
 ) {
+    val context = LocalContext.current
     var showSort by remember { mutableStateOf(false) }
     var showProtection by remember { mutableStateOf(false) }
+    var showCreateFolder by remember { mutableStateOf(false) }
+    var createFolderName by remember { mutableStateOf("") }
+    var deleteTargetPath by remember { mutableStateOf<String?>(null) }
+    var folderActionStatus by remember { mutableStateOf("") }
+    val folderDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+        onFolderChanged()
+        deleteTargetPath = null
+    }
+    val folderParentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        if (treeUri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+                val name = createFolderName.trim()
+                if (name.isNotBlank() && !name.contains('/') && !name.contains('\\')) {
+                    val created = android.provider.DocumentsContract.createDocument(
+                        context.contentResolver, treeUri,
+                        android.provider.DocumentsContract.Document.MIME_TYPE_DIR, name
+                    )
+                    folderActionStatus = if (created != null) "文件夹已创建。请向其中添加媒体后刷新相册。" else "创建失败，请检查所选位置是否支持新建目录。"
+                } else folderActionStatus = "文件夹名称不能为空，也不能包含路径分隔符。"
+            } catch (e: Exception) {
+                folderActionStatus = "创建失败：${e.message ?: "无法访问所选位置"}"
+            }
+        }
+        showCreateFolder = true
+    }
     var physicalRenamePath by remember { mutableStateOf<String?>(null) }
     var physicalRenameDraft by remember { mutableStateOf("") }
     var pendingRenameEntries by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
@@ -762,6 +790,7 @@ private fun AlbumsPage(
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("置顶相册", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
             IconButton(onClick = { showProtection = true }) { Icon(Icons.Default.Shield, "文件夹保护") }
+            IconButton(onClick = { showCreateFolder = true; createFolderName = ""; folderActionStatus = "" }) { Icon(Icons.Default.CreateNewFolder, "新建文件夹") }
             IconButton(onClick = { showSort = true }) { Icon(Icons.Default.Sort, "排序") }
             IconButton(onClick = { onListMode(!listMode) }) { Icon(if (listMode) Icons.Default.GridView else Icons.Default.ViewList, "切换布局") }
         }
@@ -770,11 +799,11 @@ private fun AlbumsPage(
                 if (listMode) items(top, key = { "p_${it.first}" }) { AlbumRow(it, true, onOpen, onPin, { path ->
                     renamePath = path
                     aliasDraft = aliases[path].orEmpty()
-                }, { path -> coverTargetPath = path }, { path, direction -> moveAlbum(path, direction) }, covers[it.first]) }
+                }, { path -> coverTargetPath = path }, { path -> deleteTargetPath = path }, { path, direction -> moveAlbum(path, direction) }, covers[it.first]) }
                 else items(top.chunked(grid)) { row -> AlbumCoverRow(row, grid, onOpen, onPin, pinned, { path ->
                     renamePath = path
                     aliasDraft = aliases[path].orEmpty()
-                }, { path -> coverTargetPath = path }, { path, direction -> moveAlbum(path, direction) }, covers) }
+                }, { path -> coverTargetPath = path }, { path -> deleteTargetPath = path }, { path, direction -> moveAlbum(path, direction) }, covers) }
             }
             item { Text("快捷入口", Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp), fontWeight = FontWeight.SemiBold) }
             item { SpecialRow("全部照片", "按日期和来源文件夹查看", Icons.Default.Collections) { onSpecial(SpecialAlbum.ALL) } }
@@ -833,6 +862,58 @@ private fun AlbumsPage(
                 }) { Text("保存") }
             },
             dismissButton = { TextButton(onClick = { renamePath = null }) { Text("取消") } }
+        )
+    }
+    if (showCreateFolder) AlertDialog(
+        onDismissRequest = { showCreateFolder = false; folderActionStatus = "" },
+        title = { Text("新建文件夹") },
+        text = {
+            Column {
+                Text("选择一个存储位置作为父目录，然后在其中创建新文件夹。")
+                OutlinedTextField(
+                    value = createFolderName, onValueChange = { createFolderName = it },
+                    singleLine = true, label = { Text("文件夹名称") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (folderActionStatus.isNotBlank()) Text(folderActionStatus, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = createFolderName.isNotBlank(), onClick = {
+                folderActionStatus = ""
+                folderParentLauncher.launch(null)
+            }) { Text("选择父目录并创建") }
+        },
+        dismissButton = { TextButton(onClick = { showCreateFolder = false }) { Text("取消") } }
+    )
+    if (deleteTargetPath != null) {
+        val target = albums.firstOrNull { it.first == deleteTargetPath }
+        AlertDialog(
+            onDismissRequest = { deleteTargetPath = null },
+            title = { Text("删除文件夹内容") },
+            text = {
+                Column {
+                    Text("文件夹：$deleteTargetPath")
+                    Text("此操作会将其中 ${target?.third?.size ?: 0} 项媒体移入系统最近删除，不会直接永久删除。")
+                    if (deleteTargetPath in protectedPaths) Text("该文件夹已受保护，不能删除。", color = MaterialTheme.colorScheme.error)
+                    if (Build.VERSION.SDK_INT < 30) Text("当前 Android 版本不支持此应用内回收站操作。")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = target != null && target.third.isNotEmpty() && deleteTargetPath !in protectedPaths && Build.VERSION.SDK_INT >= 30,
+                    onClick = {
+                        val entries = target?.third.orEmpty()
+                        try {
+                            val request = MediaStore.createTrashRequest(context.contentResolver, entries.map { it.uri }, true)
+                            folderDeleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
+                        } catch (e: Exception) {
+                            folderActionStatus = "无法请求系统回收站权限：${e.message ?: "未知错误"}"
+                        }
+                    }
+                ) { Text("移入最近删除") }
+            },
+            dismissButton = { TextButton(onClick = { deleteTargetPath = null }) { Text("取消") } }
         )
     }
     if (physicalRenamePath != null) {
@@ -991,6 +1072,9 @@ private fun AlbumCoverRow(
                     IconButton(onClick = { chooseCover(album.first) }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.Image, "更换封面", Modifier.size(17.dp))
                     }
+                    IconButton(onClick = { delete(album.first) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.DeleteOutline, "删除文件夹内容", Modifier.size(17.dp))
+                    }
                     IconButton(onClick = { pin(album.first) }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.PushPin, "置顶", Modifier.size(17.dp), tint = if (pinned.contains(album.first)) MaterialTheme.colorScheme.primary else Color.LightGray)
                     }
@@ -1011,7 +1095,7 @@ private fun AlbumCoverRow(
 private fun AlbumRow(
     album: Triple<String, String, List<MediaEntry>>, isPinned: Boolean,
     open: (String) -> Unit, pin: (String) -> Unit, rename: (String) -> Unit,
-    chooseCover: (String) -> Unit, move: (String, Int) -> Unit, cover: String?
+    chooseCover: (String) -> Unit, delete: (String) -> Unit, move: (String, Int) -> Unit, cover: String?
 ) {
     Row(
         Modifier.fillMaxWidth()
@@ -1036,6 +1120,7 @@ private fun AlbumRow(
         }
         IconButton(onClick = { rename(album.first) }) { Icon(Icons.Default.Edit, "设置别名") }
         IconButton(onClick = { chooseCover(album.first) }) { Icon(Icons.Default.Image, "更换封面") }
+        IconButton(onClick = { delete(album.first) }) { Icon(Icons.Default.DeleteOutline, "删除文件夹内容") }
         IconButton(onClick = { move(album.first, -1) }) { Icon(Icons.Default.KeyboardArrowUp, "上移") }
         IconButton(onClick = { move(album.first, 1) }) { Icon(Icons.Default.KeyboardArrowDown, "下移") }
         IconButton(onClick = { pin(album.first) }) { Icon(Icons.Default.PushPin, null, tint = if (isPinned) MaterialTheme.colorScheme.primary else Color.LightGray) }

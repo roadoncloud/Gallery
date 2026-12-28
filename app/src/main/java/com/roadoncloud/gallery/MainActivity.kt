@@ -635,6 +635,9 @@ private fun Timeline(
     val level = when (columns) { 3, 4 -> TimelineLevel.DAY; 6, 8 -> TimelineLevel.MONTH; else -> TimelineLevel.YEAR }
     val listState = rememberLazyListState()
     LaunchedEffect(timelineSettings, key) {
+        // Restore once per timeline entry. Later DataStore emissions are caused by
+        // scroll persistence itself and must not repeatedly jump the list.
+        if (timelineRestored) return@LaunchedEffect
         val stored = timelineSettings ?: return@LaunchedEffect
         columns = (stored[GallerySettingKeys.timelineColumns(key)] ?: 3).let { saved ->
             gridStops.minByOrNull { stop -> kotlin.math.abs(stop - saved) } ?: 3

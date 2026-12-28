@@ -20,6 +20,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -61,6 +62,7 @@ import java.util.Date
 import java.util.Locale
 import org.json.JSONObject
 import kotlin.math.roundToInt
+import kotlin.math.abs
 
 private data class MediaEntry(
     val uri: Uri, val name: String, val relativePath: String, val fullPath: String,
@@ -832,7 +834,31 @@ private fun AlbumCoverRow(
 ) {
     Row(Modifier.fillMaxWidth()) {
         row.forEach { album ->
-            Column(Modifier.weight(1f).padding(5.dp).combinedClickable(onClick = { open(album.first) }, onLongClick = { pin(album.first) })) {
+            Column(
+                Modifier.weight(1f).padding(5.dp)
+                    .combinedClickable(onClick = { open(album.first) }, onLongClick = { pin(album.first) })
+                    .pointerInput(album.first, columns) {
+                        var dragX = 0f
+                        var dragY = 0f
+                        detectDragGesturesAfterLongPress(
+                            onDragEnd = {
+                                if (abs(dragX) > 40f || abs(dragY) > 40f) {
+                                    val delta = if (abs(dragX) > abs(dragY)) {
+                                        if (dragX > 0f) 1 else -1
+                                    } else if (dragY > 0f) columns else -columns
+                                    move(album.first, delta)
+                                }
+                                dragX = 0f
+                                dragY = 0f
+                            },
+                            onDragCancel = { dragX = 0f; dragY = 0f }
+                        ) { change, amount ->
+                            dragX += amount.x
+                            dragY += amount.y
+                            change.consume()
+                        }
+                    }
+            ) {
                 AsyncImage(album.third.firstOrNull { it.uri.toString() == covers[album.first] }?.uri ?: album.third.firstOrNull()?.uri, album.second, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(album.second, Modifier.weight(1f).padding(top = 5.dp), maxLines = 1, style = MaterialTheme.typography.bodyMedium)
@@ -861,7 +887,22 @@ private fun AlbumRow(
     open: (String) -> Unit, pin: (String) -> Unit, rename: (String) -> Unit,
     chooseCover: (String) -> Unit, move: (String, Int) -> Unit, cover: String?
 ) {
-    Row(Modifier.fillMaxWidth().combinedClickable(onClick = { open(album.first) }, onLongClick = { pin(album.first) }).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth()
+            .combinedClickable(onClick = { open(album.first) }, onLongClick = { pin(album.first) })
+            .pointerInput(album.first) {
+                var dragY = 0f
+                detectDragGesturesAfterLongPress(
+                    onDragEnd = {
+                        if (abs(dragY) > 40f) move(album.first, if (dragY > 0f) 1 else -1)
+                        dragY = 0f
+                    },
+                    onDragCancel = { dragY = 0f }
+                ) { change, amount -> dragY += amount.y; change.consume() }
+            }
+            .padding(horizontal = 16.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         AsyncImage(album.third.firstOrNull { it.uri.toString() == cover }?.uri ?: album.third.firstOrNull()?.uri, album.second, Modifier.size(68.dp).clip(RoundedCornerShape(9.dp)))
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(album.second, fontWeight = FontWeight.Medium)

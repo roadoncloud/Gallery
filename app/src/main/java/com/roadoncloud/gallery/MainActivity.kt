@@ -890,7 +890,7 @@ private fun MediaViewer(
                         "拍摄时间" to (exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) ?: exif.getAttribute(ExifInterface.TAG_DATETIME)),
                         "曝光时间" to exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME),
                         "光圈" to exif.getAttribute(ExifInterface.TAG_F_NUMBER),
-                        "ISO" to exif.getAttribute(ExifInterface.TAG_ISO),
+                        "ISO" to exif.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS),
                         "焦距" to exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)
                     ).filter { !it.second.isNullOrBlank() }
                         .joinToString("\n") { "${it.first}：${it.second}" }

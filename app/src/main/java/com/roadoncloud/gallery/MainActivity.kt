@@ -167,10 +167,13 @@ private fun scanMedia(context: Context, trashed: Boolean = false, cachedByUri: M
             args = null
         }
         try {
-            context.contentResolver.query(
+            val cursor = context.contentResolver.query(
                 collection, columns, selection, args,
                 MediaStore.MediaColumns.DATE_MODIFIED + " DESC"
-            )?.use { cursor ->
+            )
+            if (cursor == null) {
+                complete = false
+            } else cursor.use { cursor ->
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(0)
                     val uri = ContentUris.withAppendedId(collection, id)

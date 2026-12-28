@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -79,6 +80,7 @@ private val gridStops = listOf(3, 4, 6, 8, 10, 12)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
         if (Build.VERSION.SDK_INT >= 29) {
@@ -294,6 +296,7 @@ private fun GalleryApp() {
         albumPath != null -> media.filter { it.relativePath == albumPath }
         else -> media
     }
+    val selectedTrashTargets = media.filter { selected.contains(it.uri) && it.relativePath !in protectedPaths }.map { it.uri }
     val dark = when (themeMode) {
         "dark" -> true
         "light" -> false
@@ -312,7 +315,7 @@ private fun GalleryApp() {
                         navigationIcon = { IconButton(onClick = { albumPath = null; special = SpecialAlbum.ALL; showAllPhotosFromAlbums = false; selected = emptySet() }) { Icon(Icons.Default.ArrowBack, "返回") } },
                         actions = {
                             if (selected.isNotEmpty() && special != SpecialAlbum.TRASH) {
-                                IconButton(onClick = { moveMessage = ""; showMoveDialog = true }) {
+                                if (selectedTrashTargets.isNotEmpty()) IconButton(onClick = { moveMessage = ""; showMoveDialog = true }) {
                                     Icon(Icons.Default.DriveFileMove, "移动到文件夹")
                                 }
                                 IconButton(onClick = {
@@ -323,11 +326,9 @@ private fun GalleryApp() {
                                     }
                                     context.startActivity(Intent.createChooser(intent, "分享"))
                                 }) { Icon(Icons.Default.Share, "分享") }
-                                IconButton(onClick = {
-                                    if (Build.VERSION.SDK_INT >= 30) {
-                                        val request = MediaStore.createTrashRequest(context.contentResolver, media.filter { selected.contains(it.uri) && it.relativePath !in protectedPaths }.map { it.uri }, true)
-                                        trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
-                                    }
+                                if (Build.VERSION.SDK_INT >= 30 && selectedTrashTargets.isNotEmpty()) IconButton(onClick = {
+                                    val request = MediaStore.createTrashRequest(context.contentResolver, selectedTrashTargets, true)
+                                    trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
                                 }) { Icon(Icons.Default.Delete, "移至最近删除") }
                                 TextButton(onClick = { selected = emptySet() }) { Text("取消") }
                             } else {
@@ -350,14 +351,12 @@ private fun GalleryApp() {
                                     }
                                     context.startActivity(Intent.createChooser(intent, "分享"))
                                 }) { Icon(Icons.Default.Share, "分享") }
-                                if (special != SpecialAlbum.TRASH) IconButton(onClick = { moveMessage = ""; showMoveDialog = true }) {
+                                if (special != SpecialAlbum.TRASH && selectedTrashTargets.isNotEmpty()) IconButton(onClick = { moveMessage = ""; showMoveDialog = true }) {
                                     Icon(Icons.Default.DriveFileMove, "移动到文件夹")
                                 }
-                                IconButton(onClick = {
-                                    if (Build.VERSION.SDK_INT >= 30 && special != SpecialAlbum.TRASH) {
-                                        val request = MediaStore.createTrashRequest(context.contentResolver, selected.toList(), true)
-                                        trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
-                                    }
+                                if (Build.VERSION.SDK_INT >= 30 && special != SpecialAlbum.TRASH && selectedTrashTargets.isNotEmpty()) IconButton(onClick = {
+                                    val request = MediaStore.createTrashRequest(context.contentResolver, selectedTrashTargets, true)
+                                    trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
                                 }) { Icon(Icons.Default.Delete, "移至最近删除") }
                                 TextButton(onClick = { selected = emptySet() }) { Text("取消") }
                             }
@@ -714,14 +713,12 @@ private fun Timeline(
                             Modifier.weight(1f).padding(start = 4.dp),
                             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold
                         )
-                        if (level == TimelineLevel.DAY) {
-                            val state = when {
-                                entries.all { selected.contains(it.uri) } -> androidx.compose.ui.state.ToggleableState.On
-                                entries.any { selected.contains(it.uri) } -> androidx.compose.ui.state.ToggleableState.Indeterminate
-                                else -> androidx.compose.ui.state.ToggleableState.Off
-                            }
-                            TriStateCheckbox(state = state, onClick = { onToggleGroup(entries) })
+                        val state = when {
+                            entries.all { selected.contains(it.uri) } -> androidx.compose.ui.state.ToggleableState.On
+                            entries.any { selected.contains(it.uri) } -> androidx.compose.ui.state.ToggleableState.Indeterminate
+                            else -> androidx.compose.ui.state.ToggleableState.Off
                         }
+                        TriStateCheckbox(state = state, onClick = { onToggleGroup(entries) })
                     }
                 }
                 if (level == TimelineLevel.DAY) {

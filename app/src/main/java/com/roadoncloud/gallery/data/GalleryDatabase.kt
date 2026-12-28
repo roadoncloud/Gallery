@@ -2,6 +2,7 @@ package com.roadoncloud.gallery.data
 
 import android.content.Context
 import androidx.room.Dao
+import androidx.room.ColumnInfo
 import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.PrimaryKey
@@ -58,8 +59,8 @@ data class MediaIndexEntity(
     val width: Long,
     val height: Long,
     val mime: String,
-    val dateModified: Long,
-    val scanGeneration: Long
+    @ColumnInfo(defaultValue = "0") val dateModified: Long,
+    @ColumnInfo(defaultValue = "0") val scanGeneration: Long
 )
 
 @Dao

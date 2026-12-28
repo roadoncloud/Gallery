@@ -1,12 +1,27 @@
 # Gallery
 
-Personal offline Android gallery.
+Gallery is a personal, local-first Android media gallery.
 
-- Unified image/video timeline grouped by capture date and actual source folder.
-- Capture time uses MediaStore/EXIF data first, file modification time as fallback.
-- Album list with search and pinned folders.
-- Full-screen image viewing and in-app video playback.
-- Multi-select, sharing, and Android 11+ system trash requests.
-- Local-only MediaStore access; no account, upload, analytics, or advertising.
+## Current implementation
 
-GitHub Actions builds a debug APK on every push to main.
+- Two primary sections: all photos and albums.
+- Media timeline grouped by capture date and source folder.
+- Capture-time priority: EXIF DateTimeOriginal, MediaStore DATE_TAKEN, then DATE_MODIFIED.
+- Image, GIF and video thumbnails, with in-app video playback.
+- Album search, pinning, aliases, custom covers, sorting and layout preferences.
+- Multi-selection, sharing, folder moves and Android system trash integration.
+- Local settings stored with DataStore; album metadata stored with Room.
+- MediaStore change observation and foreground refresh.
+- No account, cloud upload, advertising, analytics SDK, root requirement or broad storage permission.
+
+## Build and validation
+
+The GitHub Actions workflow runs Android Lint and Kotlin compilation on pushes to `main`.
+
+A debug APK is generated only when the workflow is manually dispatched with `build_apk=true`. The resulting artifact is named `gallery-debug-apk`.
+
+Open **Actions → Build Gallery APK → Run workflow**, select the `main` branch, enable `build_apk`, then download the artifact from the completed run.
+
+## Important validation note
+
+A successful CI build verifies static analysis and compilation (and APK packaging when manually requested); it does not replace installation and behavior testing on a physical device. Android version-specific MediaStore authorization, trash/restore behavior, folder operations, large batch moves and timeline gestures still require device validation.

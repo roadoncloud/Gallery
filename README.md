@@ -1,16 +1,12 @@
 # Gallery
 
-A lightweight, offline Android gallery app built with Kotlin and Jetpack Compose.
+Personal offline Android gallery.
 
-## Current features
+- Unified image/video timeline grouped by capture date and actual source folder.
+- Capture time uses MediaStore/EXIF data first, file modification time as fallback.
+- Album list with search and pinned folders.
+- Full-screen image viewing and in-app video playback.
+- Multi-select, sharing, and Android 11+ system trash requests.
+- Local-only MediaStore access; no account, upload, analytics, or advertising.
 
-- Reads images stored locally on the device through MediaStore.
-- Displays a three-column photo grid.
-- Shows the source folder name and total photo count.
-- No account, cloud upload, analytics, or advertising.
-
-## Build
-
-GitHub Actions builds a debug APK on every push to `main`, and can also be started manually from the Actions tab.
-
-The generated APK is published as the workflow artifact named `Gallery-debug-apk`.
+GitHub Actions builds a debug APK on every push to main.

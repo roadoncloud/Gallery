@@ -420,6 +420,7 @@ private fun GalleryApp() {
                     var movedCount = 0
                     var partialCount = 0
                     var failedCount = 0
+                    var skippedCount = 0
                     val keepSelected = mutableSetOf<Uri>()
                     val partialSources = mutableListOf<Uri>()
                     val legacyActions = mutableListOf<android.content.IntentSender>()
@@ -435,6 +436,7 @@ private fun GalleryApp() {
                                 outcome.userAction?.let { legacyActions += it }
                             }
                             is MoveOutcome.Failed -> { failedCount++; keepSelected += entry.uri }
+                            is MoveOutcome.Skipped -> skippedCount++
                         }
                         moveProgress = (index + 1).toFloat() / selectedEntries.size.coerceAtLeast(1)
                     }
@@ -443,7 +445,7 @@ private fun GalleryApp() {
                     prefs.edit().putString("recent_move_targets", recentMoveTargets.joinToString("\n")).apply()
                     refresh()
                     selected = keepSelected
-                    moveMessage = "移动完成：成功 $movedCount 项，待系统授权删除源文件 $partialCount 项，失败 $failedCount 项。"
+                    moveMessage = "移动完成：成功 $movedCount 项，待系统授权删除源文件 $partialCount 项，已在目标文件夹 $skippedCount 项，失败 $failedCount 项。"
                     moveBusy = false
                     if (partialSources.isNotEmpty() && Build.VERSION.SDK_INT >= 30) {
                         showMoveDialog = false

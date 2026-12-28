@@ -273,9 +273,10 @@ private fun GalleryApp() {
                     )
                 }.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
             }
+            val cachedByUri = cached.associateBy { it.uri }
             val generation = withContext(Dispatchers.IO) { mediaIndexDao.maxGeneration() + 1L }
             val result = withContext(Dispatchers.IO) {
-                scanMedia(context, cachedByUri = cached.associateBy { it.uri }) to scanMedia(context, true)
+                scanMedia(context, cachedByUri = cachedByUri) to scanMedia(context, true)
             }
             media = result.first
             trash = result.second
@@ -286,7 +287,7 @@ private fun GalleryApp() {
                     mediaIndexDao.markSeen(batch, generation)
                 }
                 val changedRows = result.first.filter { entry ->
-                    val old = cached.firstOrNull { it.uri == entry.uri.toString() }
+                    val old = cachedByUri[entry.uri.toString()]
                     old == null || old.name != entry.name || old.relativePath != entry.relativePath ||
                         old.time != entry.time || old.video != entry.video || old.gif != entry.gif ||
                         old.size != entry.size || old.duration != entry.duration ||

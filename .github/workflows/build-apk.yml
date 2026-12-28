@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      build_apk:
+        description: "最终交付时是否生成 APK"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: gallery-build-${{ github.ref }}
@@ -30,18 +36,21 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      # The repository currently has no committed Gradle wrapper.
-      # Generate a matching wrapper on the runner so the build can proceed.
       - name: Generate Gradle wrapper
         run: gradle wrapper --gradle-version 8.9
 
       - name: Run lint
         run: ./gradlew :app:lintDebug
 
+      - name: Compile debug Kotlin
+        run: ./gradlew :app:compileDebugKotlin
+
       - name: Assemble debug APK
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_apk }}
         run: ./gradlew :app:assembleDebug
 
       - name: Upload debug APK
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_apk }}
         uses: actions/upload-artifact@v4
         with:
           name: gallery-debug-apk

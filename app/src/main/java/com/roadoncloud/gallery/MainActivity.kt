@@ -69,7 +69,7 @@ import kotlin.math.abs
 private data class MediaEntry(
     val uri: Uri, val name: String, val relativePath: String, val fullPath: String,
     val time: Long, val video: Boolean, val gif: Boolean, val size: Long, val duration: Long,
-    val mime: String
+    val width: Long, val height: Long, val mime: String
 )
 
 private enum class SpecialAlbum { ALL, VIDEO, GIF, TRASH }
@@ -128,8 +128,8 @@ private fun scanMedia(context: Context, trashed: Boolean = false): List<MediaEnt
             MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DATE_TAKEN,
             MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.SIZE,
-            MediaStore.MediaColumns.MIME_TYPE,
-            if (isVideo) MediaStore.Video.VideoColumns.DURATION else MediaStore.MediaColumns.WIDTH
+            MediaStore.MediaColumns.MIME_TYPE, MediaStore.Video.VideoColumns.DURATION,
+            MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT
         )
         val selection: String?
         val args: Array<String>?
@@ -155,12 +155,14 @@ private fun scanMedia(context: Context, trashed: Boolean = false): List<MediaEnt
                     val modified = cursor.getLong(4)
                     val size = cursor.getLong(5)
                     val mime = cursor.getString(6).orEmpty()
-                    val durationOrWidth = cursor.getLong(7)
+                    val duration = cursor.getLong(7)
+                    val width = cursor.getLong(8)
+                    val height = cursor.getLong(9)
                     val time = captureTime(context, uri, taken, modified, isVideo)
                     output += MediaEntry(
                         uri, name, path, path + name, time, isVideo,
                         !isVideo && (mime.equals("image/gif", true) || name.endsWith(".gif", true)),
-                        size, if (isVideo) durationOrWidth else 0L, mime
+                        size, if (isVideo) duration else 0L, width, height, mime
                     )
                 }
             }
@@ -1479,6 +1481,7 @@ private fun MediaViewer(
                     Text("媒体类型：${item.mime.ifBlank { "未知" }}")
                     Text("拍摄/修改时间：${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(item.time))}")
                     if (item.video) Text("视频时长：${item.duration / 1000 / 60}分${(item.duration / 1000) % 60}秒")
+                    if (item.width > 0L && item.height > 0L) Text("分辨率：${item.width} × ${item.height}")
                     Spacer(Modifier.height(12.dp))
                     Text("EXIF / 拍摄参数", fontWeight = FontWeight.SemiBold)
                     Text(exifSummary)

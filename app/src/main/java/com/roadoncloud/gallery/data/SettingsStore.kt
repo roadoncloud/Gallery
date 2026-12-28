@@ -3,6 +3,7 @@ package com.roadoncloud.gallery.data
 import android.content.Context
 import androidx.datastore.migrations.SharedPreferencesMigration
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -18,23 +19,35 @@ import androidx.datastore.preferences.preferencesDataStore
  * Migrates the legacy SharedPreferences values without changing their types.
  * Unsupported values are ignored; Gallery only writes the primitive types below.
  */
+private fun MutablePreferences.putTypedValue(key: String, value: Any?) {
+    when (value) {
+        is Boolean -> this[booleanPreferencesKey(key)] = value
+        is Int -> this[intPreferencesKey(key)] = value
+        is Long -> this[longPreferencesKey(key)] = value
+        is Float -> this[floatPreferencesKey(key)] = value
+        is Double -> this[doublePreferencesKey(key)] = value
+        is String -> this[stringPreferencesKey(key)] = value
+        is Set<*> -> this[stringSetPreferencesKey(key)] = value.filterIsInstance<String>().toSet()
+    }
+}
+
 private fun legacyPreferencesMigration(context: Context, name: String) =
     SharedPreferencesMigration<Preferences>(
         context = context,
         sharedPreferencesName = name,
-        migrate = { legacy, _ ->
+        migrate = { legacy, current ->
             mutablePreferencesOf().apply {
+                // Preserve values migrated from the previous source when migrations run in sequence.
+                current.asMap().forEach { (key, value) -> putTypedValue(key.name, value) }
                 legacy.getAll().forEach { (key, value) ->
-                    when (value) {
-                        is Boolean -> this[booleanPreferencesKey(key)] = value
-                        is Int -> this[intPreferencesKey(key)] = value
-                        is Long -> this[longPreferencesKey(key)] = value
-                        is Float -> this[floatPreferencesKey(key)] = value
-                        is Double -> this[doublePreferencesKey(key)] = value
-                        is String -> this[stringPreferencesKey(key)] = value
-                        is Set<*> -> this[stringSetPreferencesKey(key)] =
-                            value.filterIsInstance<String>().toSet()
-                    }
+                    if (!contains(booleanPreferencesKey(key)) &&
+                        !contains(intPreferencesKey(key)) &&
+                        !contains(longPreferencesKey(key)) &&
+                        !contains(floatPreferencesKey(key)) &&
+                        !contains(doublePreferencesKey(key)) &&
+                        !contains(stringPreferencesKey(key)) &&
+                        !contains(stringSetPreferencesKey(key))
+                    ) putTypedValue(key, value)
                 }
             }
         }

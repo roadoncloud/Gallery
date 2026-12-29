@@ -15,17 +15,25 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
@@ -38,13 +46,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
@@ -72,7 +89,10 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.ExistingWorkPolicy
 import androidx.work.workDataOf
 import java.util.UUID
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.Preferences
@@ -82,6 +102,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import org.json.JSONObject
@@ -245,6 +266,90 @@ private fun yearKey(time: Long) = SimpleDateFormat("yyyy", Locale.getDefault()).
 private fun prettyDay(key: String): String = try {
     SimpleDateFormat("yyyy年M月d日 EEEE", Locale.CHINA).format(SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(key)!!)
 } catch (_: Exception) { key }
+
+private fun formatChineseTimeOfDay(cal: Calendar): String {
+    val hour24 = cal.get(Calendar.HOUR_OF_DAY)
+    val minute = cal.get(Calendar.MINUTE)
+    val period = when (hour24) {
+        in 0..5 -> "凌晨"
+        in 6..11 -> "上午"
+        in 12..13 -> "中午"
+        in 14..17 -> "下午"
+        else -> "晚上"
+    }
+    val hour12 = if (hour24 % 12 == 0) 12 else hour24 % 12
+    return "$period$hour12:${minute.toString().padStart(2, '0')}"
+}
+
+private fun weekdayShortZh(dayOfWeek: Int): String = when (dayOfWeek) {
+    Calendar.SUNDAY -> "周日"
+    Calendar.MONDAY -> "周一"
+    Calendar.TUESDAY -> "周二"
+    Calendar.WEDNESDAY -> "周三"
+    Calendar.THURSDAY -> "周四"
+    Calendar.FRIDAY -> "周五"
+    Calendar.SATURDAY -> "周六"
+    else -> ""
+}
+
+private fun formatGroupTime(time: Long, nowMs: Long): String {
+    if (time <= 0L) return "未知时间"
+    val diffMs = nowMs - time
+    if (diffMs in 0L until 60_000L) return "刚刚"
+    if (diffMs in 60_000L until 3_600_000L) return "${(diffMs / 60_000L).coerceAtLeast(1)}分钟前"
+    val nowCal = Calendar.getInstance().apply { timeInMillis = nowMs }
+    val itemCal = Calendar.getInstance().apply { timeInMillis = time }
+    val nowDayStart = Calendar.getInstance().apply {
+        timeInMillis = nowMs
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val itemDayStart = Calendar.getInstance().apply {
+        timeInMillis = time
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val daysAgo = ((nowDayStart - itemDayStart) / 86_400_000L).toInt()
+    val timeOfDay = formatChineseTimeOfDay(itemCal)
+    return when {
+        daysAgo == 0 -> "今天 $timeOfDay"
+        daysAgo == 1 -> "昨天 $timeOfDay"
+        daysAgo in 2..6 -> "${weekdayShortZh(itemCal.get(Calendar.DAY_OF_WEEK))} $timeOfDay"
+        nowCal.get(Calendar.YEAR) == itemCal.get(Calendar.YEAR) ->
+            "${itemCal.get(Calendar.MONTH) + 1}月${itemCal.get(Calendar.DAY_OF_MONTH)}日"
+        else ->
+            "${itemCal.get(Calendar.YEAR)}年${itemCal.get(Calendar.MONTH) + 1}月${itemCal.get(Calendar.DAY_OF_MONTH)}日"
+    }
+}
+
+private fun formatGroupCount(entries: List<MediaEntry>): String {
+    val videos = entries.count { it.video }
+    return when {
+        videos == 0 -> "共${entries.size}张"
+        videos == entries.size -> "共${entries.size}个视频"
+        else -> "共${entries.size}项"
+    }
+}
+
+private fun albumDisplayName(path: String, aliases: Map<String, String>): String =
+    aliases[path]?.takeIf { it.isNotBlank() }
+        ?: path.trimEnd('/').substringAfterLast('/').ifBlank { "根目录" }
+
+private sealed interface TimelineItem {
+    val key: String
+    data class Header(
+        override val key: String,
+        val title: String,
+        val countLabel: String,
+        val entries: List<MediaEntry>,
+        val folderPath: String?,
+        val folderLabel: String?,
+        val railLabel: String
+    ) : TimelineItem
+
+    data class PhotoRow(
+        override val key: String,
+        val items: List<MediaEntry>
+    ) : TimelineItem
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -518,6 +623,40 @@ private fun GalleryApp() {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val albumMetadata by remember(galleryDatabase) {
+        galleryDatabase.albumMetadataDao().observeAll()
+    }.collectAsState(initial = emptyList())
+    val albumAliases = remember(albumMetadata) {
+        albumMetadata.filter { it.alias.isNotBlank() }.associate { it.path to it.alias }
+    }
+    var albumOpenedFromAllPhotos by remember { mutableStateOf(false) }
+    var albumOriginSpecial by remember { mutableStateOf(SpecialAlbum.ALL) }
+    val selectionMode = selected.isNotEmpty()
+    val inSubPage = albumPath != null || special != SpecialAlbum.ALL || showAllPhotosFromAlbums
+
+    val navigateBack: () -> Unit = {
+        when {
+            selectionMode -> selected = emptySet()
+            albumPath != null -> {
+                albumPath = null
+                if (albumOpenedFromAllPhotos) {
+                    special = albumOriginSpecial
+                    albumOpenedFromAllPhotos = false
+                } else {
+                    special = SpecialAlbum.ALL
+                }
+            }
+            special != SpecialAlbum.ALL || showAllPhotosFromAlbums -> {
+                special = SpecialAlbum.ALL
+                showAllPhotosFromAlbums = false
+            }
+        }
+    }
+
+    BackHandler(enabled = viewerIndex < 0 && (selectionMode || inSubPage)) {
+        navigateBack()
+    }
+
     val currentItems = when {
         special == SpecialAlbum.TRASH -> trash
         special == SpecialAlbum.VIDEO -> media.filter { it.video }
@@ -532,21 +671,32 @@ private fun GalleryApp() {
         else -> androidx.compose.foundation.isSystemInDarkTheme()
     }
     val colors = if (dark) darkColorScheme(primary = Color(0xFF9CCDB8), background = Color.Black, surface = Color(0xFF080808))
-        else lightColorScheme(primary = Color(0xFF315F50), background = Color(0xFFFAFAF8), surface = Color.White)
+        else lightColorScheme(primary = Color(0xFF315F50), background = Color.White, surface = Color.White)
 
     MaterialTheme(colorScheme = colors) {
         Scaffold(
             containerColor = colors.background,
             topBar = {
-                if (albumPath != null || special != SpecialAlbum.ALL || showAllPhotosFromAlbums) {
+                val pageTitle = when {
+                    selectionMode -> "已选择 ${selected.size} 项"
+                    special == SpecialAlbum.TRASH -> "最近删除"
+                    albumPath != null -> albumDisplayName(albumPath!!, albumAliases)
+                    special == SpecialAlbum.VIDEO -> "全部视频"
+                    special == SpecialAlbum.GIF -> "全部动图"
+                    tab == 0 || showAllPhotosFromAlbums -> "全部照片"
+                    else -> "相册"
+                }
+                if (selectionMode) {
                     TopAppBar(
-                        title = { Text(if (special == SpecialAlbum.TRASH) "最近删除" else albumPath?.trimEnd('/')?.substringAfterLast('/') ?: when (special) { SpecialAlbum.VIDEO -> "全部视频"; SpecialAlbum.GIF -> "全部动图"; else -> "全部照片" }) },
-                        navigationIcon = { IconButton(onClick = { albumPath = null; special = SpecialAlbum.ALL; showAllPhotosFromAlbums = false; selected = emptySet() }) { Icon(Icons.Default.ArrowBack, "返回") } },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface),
+                        navigationIcon = {
+                            IconButton(onClick = { selected = emptySet() }) {
+                                Icon(Icons.Default.Close, "取消选择")
+                            }
+                        },
+                        title = { Text(pageTitle, fontWeight = FontWeight.Medium) },
                         actions = {
-                            if (selected.isNotEmpty() && special != SpecialAlbum.TRASH) {
-                                if (selectedTrashTargets.isNotEmpty()) IconButton(onClick = { moveMessage = ""; showMoveDialog = true }) {
-                                    Icon(Icons.Default.DriveFileMove, "移动到文件夹")
-                                }
+                            if (special != SpecialAlbum.TRASH) {
                                 IconButton(onClick = {
                                     val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
                                         type = "*/*"
@@ -555,46 +705,47 @@ private fun GalleryApp() {
                                     }
                                     context.startActivity(Intent.createChooser(intent, "分享"))
                                 }) { Icon(Icons.Default.Share, "分享") }
+                                if (selectedTrashTargets.isNotEmpty()) IconButton(onClick = { moveMessage = ""; showMoveDialog = true }) {
+                                    Icon(Icons.Default.DriveFileMove, "移动到文件夹")
+                                }
                                 if (Build.VERSION.SDK_INT >= 30 && selectedTrashTargets.isNotEmpty()) IconButton(onClick = {
                                     val request = MediaStore.createTrashRequest(context.contentResolver, selectedTrashTargets, true)
                                     trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
                                 }) { Icon(Icons.Default.Delete, "移至最近删除") }
-                                TextButton(onClick = { selected = emptySet() }) { Text("取消") }
-                            } else {
-                                IconButton(onClick = { refresh() }) { Icon(Icons.Default.Refresh, "刷新") }
                             }
                         }
                     )
                 } else {
-                    TopAppBar(
-                        title = { Column {
-                            Text(if (selected.isEmpty()) if (tab == 0) "全部照片" else "相册" else "已选择 ${selected.size} 项")
-                            Text("${media.size} 项媒体", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } },
-                        actions = {
-                            if (selected.isNotEmpty()) {
-                                IconButton(onClick = {
-                                    val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                                        type = "*/*"; putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(selected.toList()))
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(Intent.createChooser(intent, "分享"))
-                                }) { Icon(Icons.Default.Share, "分享") }
-                                if (special != SpecialAlbum.TRASH && selectedTrashTargets.isNotEmpty()) IconButton(onClick = { moveMessage = ""; showMoveDialog = true }) {
-                                    Icon(Icons.Default.DriveFileMove, "移动到文件夹")
+                    CenterAlignedTopAppBar(
+                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = colors.background),
+                        title = {
+                            Text(
+                                pageTitle,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        navigationIcon = {
+                            if (inSubPage) {
+                                IconButton(onClick = navigateBack) {
+                                    Icon(Icons.Default.ArrowBack, "返回")
                                 }
-                                if (Build.VERSION.SDK_INT >= 30 && special != SpecialAlbum.TRASH && selectedTrashTargets.isNotEmpty()) IconButton(onClick = {
-                                    val request = MediaStore.createTrashRequest(context.contentResolver, selectedTrashTargets, true)
-                                    trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(request).build())
-                                }) { Icon(Icons.Default.Delete, "移至最近删除") }
-                                TextButton(onClick = { selected = emptySet() }) { Text("取消") }
+                            }
+                        },
+                        actions = {
+                            if (inSubPage) {
+                                IconButton(onClick = { refresh() }) {
+                                    Icon(Icons.Default.Refresh, "刷新")
+                                }
                             }
                         }
                     )
                 }
             },
             bottomBar = {
-                if (albumPath == null && special == SpecialAlbum.ALL && !showAllPhotosFromAlbums) NavigationBar {
+                if (!inSubPage && !selectionMode) NavigationBar(containerColor = colors.surface) {
                     NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.PhotoLibrary, null) }, label = { Text("全部照片") })
                     NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Folder, null) }, label = { Text("相册") })
                 }
@@ -608,8 +759,14 @@ private fun GalleryApp() {
                 }
                 special == SpecialAlbum.TRASH -> TrashPage(Modifier.padding(padding), trash, selected, { selected = toggle(selected, it.uri) }, { refresh() }, trashLauncher, protectedPaths)
                 tab == 0 || albumPath != null || special != SpecialAlbum.ALL || showAllPhotosFromAlbums -> Timeline(
-                    Modifier.padding(padding), currentItems, key = albumPath ?: special.name,
-                    selected = selected, onSelect = { selected = toggle(selected, it.uri) },
+                    Modifier.padding(padding),
+                    currentItems,
+                    key = albumPath ?: special.name,
+                    selected = selected,
+                    selectionMode = selectionMode,
+                    showSourceAlbum = albumPath == null,
+                    albumAliases = albumAliases,
+                    onSelect = { selected = toggle(selected, it.uri) },
                     onToggleGroup = { group ->
                         val ids = group.map { it.uri }.toSet()
                         selected = if (ids.isNotEmpty() && ids.all { selected.contains(it) }) selected - ids else selected + ids
@@ -617,6 +774,8 @@ private fun GalleryApp() {
                     onOpen = { item -> viewerIndex = currentItems.indexOf(item) },
                     onOpenFolder = { path ->
                         if (path.isNotBlank()) {
+                            albumOriginSpecial = special
+                            albumOpenedFromAllPhotos = true
                             albumPath = path
                             special = SpecialAlbum.ALL
                             selected = emptySet()
@@ -627,10 +786,16 @@ private fun GalleryApp() {
                     Modifier.padding(padding), media, search, { search = it }, pinned,
                     onPin = { path -> pinned = if (pinned.contains(path)) pinned - path else pinned + path
                         scope.launch { context.gallerySettings.edit { it[GallerySettingKeys.pinned] = pinned } } },
-                    onOpen = { path -> albumPath = path; special = SpecialAlbum.ALL },
+                    onOpen = { path ->
+                        albumOpenedFromAllPhotos = false
+                        albumOriginSpecial = SpecialAlbum.ALL
+                        albumPath = path
+                        special = SpecialAlbum.ALL
+                    },
                     onSpecial = { chosen ->
                         selected = emptySet()
                         albumPath = null
+                        albumOpenedFromAllPhotos = false
                         special = chosen
                         showAllPhotosFromAlbums = chosen == SpecialAlbum.ALL
                     },
@@ -866,233 +1031,670 @@ private fun MoveTargetDialog(
 
 private fun toggle(old: Set<Uri>, uri: Uri): Set<Uri> = if (old.contains(uri)) old - uri else old + uri
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, FlowPreview::class)
 @Composable
 private fun Timeline(
-    modifier: Modifier, media: List<MediaEntry>, key: String,
-    selected: Set<Uri>, onSelect: (MediaEntry) -> Unit, onToggleGroup: (List<MediaEntry>) -> Unit,
-    onOpen: (MediaEntry) -> Unit, onOpenFolder: (String) -> Unit
+    modifier: Modifier,
+    media: List<MediaEntry>,
+    key: String,
+    selected: Set<Uri>,
+    selectionMode: Boolean,
+    showSourceAlbum: Boolean,
+    albumAliases: Map<String, String>,
+    onSelect: (MediaEntry) -> Unit,
+    onToggleGroup: (List<MediaEntry>) -> Unit,
+    onOpen: (MediaEntry) -> Unit,
+    onOpenFolder: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val timelineSettings by context.gallerySettings.data.collectAsState(initial = null as Preferences?)
     var timelineRestored by remember(key) { mutableStateOf(false) }
-    var columns by remember(key) { mutableIntStateOf(3) }
+    var columns by remember(key) { mutableIntStateOf(4) }
     val level = when (columns) { 3, 4 -> TimelineLevel.DAY; 6, 8 -> TimelineLevel.MONTH; else -> TimelineLevel.YEAR }
     val listState = rememberLazyListState()
     LaunchedEffect(timelineSettings, key) {
-        // Restore once per timeline entry. Later DataStore emissions are caused by
-        // scroll persistence itself and must not repeatedly jump the list.
         if (timelineRestored) return@LaunchedEffect
         val stored = timelineSettings ?: return@LaunchedEffect
-        columns = (stored[GallerySettingKeys.timelineColumns(key)] ?: 3).let { saved ->
-            gridStops.minByOrNull { stop -> kotlin.math.abs(stop - saved) } ?: 3
+        columns = (stored[GallerySettingKeys.timelineColumns(key)] ?: 4).let { saved ->
+            gridStops.minByOrNull { stop -> abs(stop - saved) } ?: 4
         }
         val savedIndex = (stored[GallerySettingKeys.timelineIndex(key)] ?: 0).coerceAtLeast(0)
         val savedOffset = (stored[GallerySettingKeys.timelineOffset(key)] ?: 0).coerceAtLeast(0)
         if (savedIndex > 0 || savedOffset > 0) listState.scrollToItem(savedIndex, savedOffset)
         timelineRestored = true
     }
+
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(key, media.size) {
+        nowMs = System.currentTimeMillis()
+    }
+
     var pauseThumbnails by remember(key) { mutableStateOf(false) }
     var zoomGestureTick by remember(key) { mutableIntStateOf(0) }
+    var showZoomBadge by remember(key) { mutableStateOf(false) }
+    var previewScale by remember(key) { mutableFloatStateOf(1f) }
+    var isPinching by remember(key) { mutableStateOf(false) }
+
     LaunchedEffect(zoomGestureTick) {
         if (zoomGestureTick > 0) {
             pauseThumbnails = true
-            delay(220L)
+            showZoomBadge = true
+            delay(180L)
             pauseThumbnails = false
+            delay(750L)
+            showZoomBadge = false
         }
     }
+
+    val timelineItems = remember(media, level, columns, showSourceAlbum, albumAliases, nowMs) {
+        val result = mutableListOf<TimelineItem>()
+        if (media.isEmpty()) return@remember result
+        when (level) {
+            TimelineLevel.DAY -> {
+                val runs = mutableListOf<Triple<String, String, MutableList<MediaEntry>>>()
+                for (entry in media) {
+                    val day = dayKey(entry.time)
+                    val path = entry.relativePath
+                    val last = runs.lastOrNull()
+                    if (last != null && last.first == day && last.second == path) {
+                        last.third += entry
+                    } else {
+                        runs += Triple(day, path, mutableListOf(entry))
+                    }
+                }
+                runs.forEachIndexed { runIdx, (day, path, entries) ->
+                    val newestTime = entries.maxOfOrNull { it.time } ?: 0L
+                    val label = if (path.isNotBlank()) albumDisplayName(path, albumAliases) else null
+                    val headerKey = "h_${day}_${path}_$runIdx"
+                    result += TimelineItem.Header(
+                        key = headerKey,
+                        title = formatGroupTime(newestTime, nowMs),
+                        countLabel = formatGroupCount(entries),
+                        entries = entries,
+                        folderPath = if (showSourceAlbum && path.isNotBlank()) path else null,
+                        folderLabel = if (showSourceAlbum) label else null,
+                        railLabel = prettyDay(day)
+                    )
+                    entries.chunked(columns).forEach { row ->
+                        result += TimelineItem.PhotoRow(
+                            key = "r_${runIdx}_${row.first().uri}",
+                            items = row
+                        )
+                    }
+                }
+            }
+            TimelineLevel.MONTH -> {
+                val grouped = media.groupBy { monthKey(it.time) }.toSortedMap(compareByDescending { it })
+                grouped.forEach { (period, entries) ->
+                    val title = period.replace("-", "年") + "月"
+                    result += TimelineItem.Header(
+                        key = "hm_$period",
+                        title = title,
+                        countLabel = formatGroupCount(entries),
+                        entries = entries,
+                        folderPath = null,
+                        folderLabel = null,
+                        railLabel = title
+                    )
+                    entries.chunked(columns).forEach { row ->
+                        result += TimelineItem.PhotoRow(
+                            key = "rm_${period}_${row.first().uri}",
+                            items = row
+                        )
+                    }
+                }
+            }
+            TimelineLevel.YEAR -> {
+                val grouped = media.groupBy { yearKey(it.time) }.toSortedMap(compareByDescending { it })
+                grouped.forEach { (period, entries) ->
+                    val title = "${period}年"
+                    result += TimelineItem.Header(
+                        key = "hy_$period",
+                        title = title,
+                        countLabel = formatGroupCount(entries),
+                        entries = entries,
+                        folderPath = null,
+                        folderLabel = null,
+                        railLabel = title
+                    )
+                    entries.chunked(columns).forEach { row ->
+                        result += TimelineItem.PhotoRow(
+                            key = "ry_${period}_${row.first().uri}",
+                            items = row
+                        )
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    val headerIndices = remember(timelineItems) {
+        timelineItems.mapIndexedNotNull { idx, item ->
+            if (item is TimelineItem.Header) idx to item.railLabel else null
+        }
+    }
+
+    val currentColumnsState = rememberUpdatedState(columns)
+    val currentItemsState = rememberUpdatedState(timelineItems)
     var pendingAnchorUri by remember(key) { mutableStateOf<String?>(null) }
     var pendingAnchorOffset by remember(key) { mutableIntStateOf(0) }
+
     fun changeColumns(next: Int) {
-        if (next == columns) return
-        val visibleKeys = listState.layoutInfo.visibleItemsInfo.map { it.key.toString() }
-        val anchor = visibleKeys.firstNotNullOfOrNull { visibleKey ->
-            media.firstOrNull { visibleKey.contains(it.uri.toString()) }
+        if (next == currentColumnsState.value) return
+        val itemsSnapshot = currentItemsState.value
+        val anchorUri = listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { info ->
+            val row = itemsSnapshot.getOrNull(info.index) as? TimelineItem.PhotoRow
+            row?.items?.firstOrNull()?.uri?.toString()
         }
-        pendingAnchorUri = anchor?.uri?.toString()
+        pendingAnchorUri = anchorUri
         pendingAnchorOffset = listState.firstVisibleItemScrollOffset
         columns = next
     }
-    LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, columns, timelineRestored) {
-        if (timelineRestored) context.gallerySettings.edit { stored ->
-            stored[GallerySettingKeys.timelineIndex(key)] = listState.firstVisibleItemIndex
-            stored[GallerySettingKeys.timelineOffset(key)] = listState.firstVisibleItemScrollOffset
-            stored[GallerySettingKeys.timelineColumns(key)] = columns
+
+    LaunchedEffect(timelineRestored, key) {
+        if (!timelineRestored) return@LaunchedEffect
+        snapshotFlow {
+            Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, columns)
         }
-    }
-    val scrollScope = rememberCoroutineScope()
-    val grouped = remember(media, level) {
-        when (level) {
-            TimelineLevel.DAY -> media.groupBy { dayKey(it.time) }.toSortedMap(compareByDescending { it })
-            TimelineLevel.MONTH -> media.groupBy { monthKey(it.time) }.toSortedMap(compareByDescending { it })
-            TimelineLevel.YEAR -> media.groupBy { yearKey(it.time) }.toSortedMap(compareByDescending { it })
-        }
-    }
-    val periodStartIndices = remember(grouped, level, columns) {
-        var cursor = 0
-        grouped.map { (period, entries) ->
-            val start = cursor++
-            if (level == TimelineLevel.DAY) {
-                entries.groupBy { it.relativePath }.toSortedMap().values.forEach { folderItems ->
-                    cursor += 1 + (folderItems.size + columns - 1) / columns
+            .distinctUntilChanged()
+            .debounce(300L)
+            .collect { (index, offset, cols) ->
+                context.gallerySettings.edit { stored ->
+                    stored[GallerySettingKeys.timelineIndex(key)] = index
+                    stored[GallerySettingKeys.timelineOffset(key)] = offset
+                    stored[GallerySettingKeys.timelineColumns(key)] = cols
                 }
-            } else {
-                cursor += (entries.size + columns - 1) / columns
             }
-            start to period
-        }
     }
-    LaunchedEffect(columns, media) {
+
+    LaunchedEffect(timelineItems, columns) {
         val anchorUri = pendingAnchorUri ?: return@LaunchedEffect
-        var cursor = 0
-        var targetIndex = -1
-        for ((_, entries) in grouped) {
-            cursor++ // period header
-            if (level == TimelineLevel.DAY) {
-                val folders = entries.groupBy { it.relativePath }.toSortedMap()
-                for ((_, folderItems) in folders) {
-                    cursor++ // folder header
-                    val itemIndex = folderItems.indexOfFirst { it.uri.toString() == anchorUri }
-                    if (itemIndex >= 0) {
-                        targetIndex = cursor + itemIndex / columns
-                        break
-                    }
-                    cursor += (folderItems.size + columns - 1) / columns
-                }
-            } else {
-                val itemIndex = entries.indexOfFirst { it.uri.toString() == anchorUri }
-                if (itemIndex >= 0) targetIndex = cursor + itemIndex / columns
-                cursor += (entries.size + columns - 1) / columns
-            }
-            if (targetIndex >= 0) break
+        val targetIndex = timelineItems.indexOfFirst { item ->
+            item is TimelineItem.PhotoRow && item.items.any { it.uri.toString() == anchorUri }
         }
         if (targetIndex >= 0) {
             listState.scrollToItem(targetIndex, pendingAnchorOffset)
         }
         pendingAnchorUri = null
     }
-    var railLabel by remember { mutableStateOf("") }
-    Box(modifier.fillMaxSize()) {
-        if (media.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("没有找到媒体") }
-        else LazyColumn(
-            state = listState, modifier = Modifier.fillMaxSize().pointerInput(key, columns) {
-                var accumulatedZoom = 1f
-                detectTransformGestures { _, _, zoom, _ ->
-                    zoomGestureTick++
-                    accumulatedZoom *= zoom
-                    when {
-                        accumulatedZoom < 0.78f -> {
-                            changeColumns(gridStops.firstOrNull { it > columns } ?: 12)
-                            accumulatedZoom = 1f
-                        }
-                        accumulatedZoom > 1.28f -> {
-                            changeColumns(gridStops.lastOrNull { it < columns } ?: 3)
-                            accumulatedZoom = 1f
-                        }
-                    }
-                }
-            },
-            contentPadding = PaddingValues(start = 2.dp, end = 22.dp, bottom = 18.dp)
-        ) {
-            grouped.forEach { (period, entries) ->
-                item(key = "header_$period") {
-                    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            when (level) {
-                                TimelineLevel.DAY -> prettyDay(period) + " · ${entries.size} 项"
-                                TimelineLevel.MONTH -> period.replace("-", "年") + "月 · ${entries.size} 项"
-                                TimelineLevel.YEAR -> period + "年 · ${entries.size} 项"
-                            },
-                            Modifier.weight(1f).padding(start = 4.dp),
-                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold
-                        )
-                        val state = when {
-                            entries.all { selected.contains(it.uri) } -> androidx.compose.ui.state.ToggleableState.On
-                            entries.any { selected.contains(it.uri) } -> androidx.compose.ui.state.ToggleableState.Indeterminate
-                            else -> androidx.compose.ui.state.ToggleableState.Off
-                        }
-                        TriStateCheckbox(state = state, onClick = { onToggleGroup(entries) })
-                    }
-                }
-                if (level == TimelineLevel.DAY) {
-                    val folders = entries.groupBy { it.relativePath }.toSortedMap()
-                    folders.forEach { (path, folderItems) ->
-                        item(key = "folder_${period}_${path}") {
-                            Row(
-                                Modifier.fillMaxWidth().clickable { onOpenFolder(path) }
-                                    .padding(start = 12.dp, top = 5.dp, bottom = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Folder, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                Text(path.trimEnd('/').ifBlank { "根目录" }, Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                                Text("${folderItems.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                val folderState = when {
-                                    folderItems.all { selected.contains(it.uri) } -> androidx.compose.ui.state.ToggleableState.On
-                                    folderItems.any { selected.contains(it.uri) } -> androidx.compose.ui.state.ToggleableState.Indeterminate
-                                    else -> androidx.compose.ui.state.ToggleableState.Off
-                                }
-                                TriStateCheckbox(state = folderState, onClick = { onToggleGroup(folderItems) })
+
+    val animatedPreviewScale by animateFloatAsState(
+        targetValue = if (isPinching) previewScale else 1f,
+        label = "timeline_pinch_scale"
+    )
+    val scrollScope = rememberCoroutineScope()
+
+    Box(
+        modifier
+            .fillMaxSize()
+            .pointerInput(key) {
+                // Intercept multi-touch pinch gestures on PointerEventPass.Initial so
+                // pinching works smoothly anywhere over photos, headers, or whitespace
+                // while single-finger taps, long-presses, and vertical scrolling pass straight through.
+                awaitEachGesture {
+                    var activePinch = false
+                    var accumulatedZoom = 1f
+                    var previousSpan = 0f
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) {
+                            if (activePinch) {
+                                previewScale = 1f
+                                isPinching = false
                             }
+                            break
                         }
-                        items(folderItems.chunked(columns), key = { row -> "row_${period}_${path}_${row.first().uri}" }) { row ->
-                            MediaGridRow(row, columns, selected, onSelect, onOpen, pauseThumbnails)
+                        if (pressed.size >= 2) {
+                            val span = (pressed[0].position - pressed[1].position).getDistance()
+                            if (!activePinch) {
+                                activePinch = true
+                                isPinching = true
+                                previousSpan = span
+                                accumulatedZoom = 1f
+                            } else if (previousSpan > 0f && span > 0f) {
+                                accumulatedZoom *= (span / previousSpan)
+                                previousSpan = span
+                                previewScale = accumulatedZoom.coerceIn(0.88f, 1.14f)
+                                zoomGestureTick++
+                                val currentCols = currentColumnsState.value
+                                if (accumulatedZoom < 0.80f) {
+                                    val nextCols = gridStops.firstOrNull { it > currentCols }
+                                    if (nextCols != null) {
+                                        changeColumns(nextCols)
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    accumulatedZoom = 1f
+                                    previewScale = 1f
+                                } else if (accumulatedZoom > 1.25f) {
+                                    val nextCols = gridStops.lastOrNull { it < currentCols }
+                                    if (nextCols != null) {
+                                        changeColumns(nextCols)
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    accumulatedZoom = 1f
+                                    previewScale = 1f
+                                }
+                            }
+                            event.changes.forEach { it.consume() }
+                        } else if (activePinch) {
+                            // Hold consumption until the remaining finger lifts to avoid stray taps or flings.
+                            event.changes.forEach { it.consume() }
                         }
-                    }
-                } else {
-                    items(entries.chunked(columns), key = { row -> "row_${period}_${row.first().uri}" }) { row ->
-                        MediaGridRow(row, columns, selected, onSelect, onOpen, pauseThumbnails)
                     }
                 }
             }
-        }
-        BoxWithConstraints(
-            Modifier.align(Alignment.CenterEnd).width(22.dp).fillMaxHeight().padding(vertical = 18.dp)
-        ) {
-            Slider(
-                value = if (listState.layoutInfo.totalItemsCount > 1) listState.firstVisibleItemIndex.toFloat() / (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(1) else 0f,
-                onValueChange = { fraction ->
-                    val target = (fraction * (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)).roundToInt()
-                    scrollScope.launch { listState.scrollToItem(target.coerceAtLeast(0)) }
-                    val period = periodStartIndices.lastOrNull { it.first <= target }?.second
-                        ?: periodStartIndices.firstOrNull()?.second.orEmpty()
-                    railLabel = when (level) {
-                        TimelineLevel.DAY -> prettyDay(period)
-                        TimelineLevel.MONTH -> period.replace("-", "年") + "月"
-                        TimelineLevel.YEAR -> period + "年"
+    ) {
+        if (media.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("没有找到媒体", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = animatedPreviewScale
+                        scaleY = animatedPreviewScale
+                    },
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                items(
+                    items = timelineItems,
+                    key = { it.key },
+                    contentType = { if (it is TimelineItem.Header) 0 else 1 }
+                ) { rowItem ->
+                    when (rowItem) {
+                        is TimelineItem.Header -> {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        rowItem.title,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "  |  ",
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.outlineVariant
+                                    )
+                                    Text(
+                                        rowItem.countLabel,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                                if (selectionMode) {
+                                    val state = when {
+                                        rowItem.entries.all { selected.contains(it.uri) } ->
+                                            androidx.compose.ui.state.ToggleableState.On
+                                        rowItem.entries.any { selected.contains(it.uri) } ->
+                                            androidx.compose.ui.state.ToggleableState.Indeterminate
+                                        else -> androidx.compose.ui.state.ToggleableState.Off
+                                    }
+                                    TriStateCheckbox(
+                                        state = state,
+                                        onClick = { onToggleGroup(rowItem.entries) },
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                } else if (rowItem.folderPath != null && !rowItem.folderLabel.isNullOrBlank()) {
+                                    Row(
+                                        Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { onOpenFolder(rowItem.folderPath) }
+                                            .padding(start = 8.dp, top = 4.dp, bottom = 4.dp, end = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "来自${rowItem.folderLabel}",
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Icon(
+                                            Icons.Default.ChevronRight,
+                                            contentDescription = "打开相册",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        is TimelineItem.PhotoRow -> {
+                            MediaGridRow(
+                                row = rowItem.items,
+                                columns = columns,
+                                selected = selected,
+                                selectionMode = selectionMode,
+                                pauseThumbnails = pauseThumbnails,
+                                onSelect = onSelect,
+                                onOpen = onOpen
+                            )
+                        }
                     }
-                },
-                modifier = Modifier.align(Alignment.Center).width((maxHeight - 48.dp).coerceAtLeast(80.dp)).rotate(90f)
+                }
+            }
+
+            TimelineFastScrollbar(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                listState = listState,
+                totalItems = timelineItems.size,
+                headerIndices = headerIndices,
+                onScrollTo = { index ->
+                    scrollScope.launch { listState.scrollToItem(index) }
+                }
             )
-            Text(when (level) { TimelineLevel.DAY -> "日"; TimelineLevel.MONTH -> "月"; TimelineLevel.YEAR -> "年" }, Modifier.align(Alignment.BottomCenter), style = MaterialTheme.typography.labelSmall)
         }
-        if (railLabel.isNotBlank()) Surface(Modifier.align(Alignment.CenterEnd).padding(end = 28.dp), color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
-            Text(railLabel, Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
+
+        AnimatedVisibility(
+            visible = showZoomBadge,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.85f)
+            ) {
+                Text(
+                    "${columns} 列 · ${when (level) { TimelineLevel.DAY -> "日"; TimelineLevel.MONTH -> "月"; TimelineLevel.YEAR -> "年" }}视图",
+                    Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
         }
-        Surface(Modifier.align(Alignment.BottomStart).padding(8.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f)) {
-            Text("${columns} 列 · ${if (level == TimelineLevel.DAY) "日" else if (level == TimelineLevel.MONTH) "月" else "年"}视图", Modifier.padding(horizontal = 10.dp, vertical = 5.dp), style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun TimelineFastScrollbar(
+    modifier: Modifier,
+    listState: LazyListState,
+    totalItems: Int,
+    headerIndices: List<Pair<Int, String>>,
+    onScrollTo: (Int) -> Unit
+) {
+    val density = LocalDensity.current
+    var trackHeightPx by remember { mutableIntStateOf(0) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    var showBubble by remember { mutableStateOf(false) }
+    var activeLabel by remember { mutableStateOf("") }
+    var hideBubbleTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(hideBubbleTick, isDragging) {
+        if (!isDragging && hideBubbleTick > 0) {
+            delay(650L)
+            showBubble = false
+        }
+    }
+
+    val canScroll by remember(totalItems) {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            totalItems > 1 && totalItems > layout.visibleItemsInfo.size
+        }
+    }
+    if (!canScroll) return
+
+    val scrollFraction by remember(totalItems) {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val visibleCount = layout.visibleItemsInfo.size.coerceAtLeast(1)
+            val scrollable = (totalItems - visibleCount).coerceAtLeast(1)
+            (listState.firstVisibleItemIndex.toFloat() / scrollable).coerceIn(0f, 1f)
+        }
+    }
+
+    val thumbHeightDp = if (isDragging) 52.dp else 44.dp
+    val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
+    val displayFraction = if (isDragging) dragFraction else scrollFraction
+    val maxThumbTop = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+    val thumbTopPx = (displayFraction * maxThumbTop).roundToInt()
+
+    val currentTotalItems by rememberUpdatedState(totalItems)
+    val currentHeaders by rememberUpdatedState(headerIndices)
+
+    fun jumpToY(yPx: Float) {
+        if (trackHeightPx <= 0) return
+        val frac = ((yPx - thumbHeightPx / 2f) / maxThumbTop).coerceIn(0f, 1f)
+        dragFraction = frac
+        val layout = listState.layoutInfo
+        val visibleCount = layout.visibleItemsInfo.size.coerceAtLeast(1)
+        val scrollable = (currentTotalItems - visibleCount).coerceAtLeast(1)
+        val target = (frac * scrollable).roundToInt().coerceIn(0, (currentTotalItems - 1).coerceAtLeast(0))
+        onScrollTo(target)
+        activeLabel = currentHeaders.lastOrNull { it.first <= target }?.second
+            ?: currentHeaders.firstOrNull()?.second.orEmpty()
+        showBubble = activeLabel.isNotBlank()
+    }
+
+    Box(modifier.fillMaxHeight()) {
+        if (showBubble && activeLabel.isNotBlank()) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset {
+                        val bubbleOffset = (thumbTopPx + thumbHeightPx / 2f - with(density) { 18.dp.toPx() })
+                            .coerceIn(0f, (trackHeightPx - with(density) { 36.dp.toPx() }).coerceAtLeast(0f))
+                        IntOffset(x = -with(density) { 34.dp.toPx() }.roundToInt(), y = bubbleOffset.roundToInt())
+                    },
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.90f),
+                shadowElevation = 3.dp
+            ) {
+                Text(
+                    activeLabel,
+                    Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1
+                )
+            }
+        }
+
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(28.dp)
+                .onSizeChanged { trackHeightPx = it.height }
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        isDragging = true
+                        jumpToY(offset.y)
+                        isDragging = false
+                        hideBubbleTick++
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { offset ->
+                            isDragging = true
+                            jumpToY(offset.y)
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            hideBubbleTick++
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            hideBubbleTick++
+                        },
+                        onVerticalDrag = { change, _ ->
+                            change.consume()
+                            jumpToY(change.position.y)
+                        }
+                    )
+                }
+        ) {
+            // Subtle full-height vertical track along the right edge
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 5.dp, top = 4.dp, bottom = 4.dp)
+                    .fillMaxHeight()
+                    .width(if (isDragging) 3.dp else 2.dp)
+                    .clip(CircleShape)
+                    .background(
+                        MaterialTheme.colorScheme.onSurface.copy(
+                            alpha = if (isDragging) 0.16f else 0.08f
+                        )
+                    )
+            )
+            // Draggable full-range thumb pill
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .offset { IntOffset(x = 0, y = thumbTopPx) }
+                    .padding(end = if (isDragging) 3.dp else 4.dp)
+                    .width(if (isDragging) 7.dp else 4.dp)
+                    .height(thumbHeightDp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isDragging) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f)
+                    )
+            )
         }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MediaGridRow(row: List<MediaEntry>, columns: Int, selected: Set<Uri>, onSelect: (MediaEntry) -> Unit, onOpen: (MediaEntry) -> Unit, pauseThumbnails: Boolean) {
+private fun MediaGridRow(
+    row: List<MediaEntry>,
+    columns: Int,
+    selected: Set<Uri>,
+    selectionMode: Boolean,
+    pauseThumbnails: Boolean,
+    onSelect: (MediaEntry) -> Unit,
+    onOpen: (MediaEntry) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
     Row(Modifier.fillMaxWidth()) {
         row.forEach { item ->
-            Box(Modifier.weight(1f).aspectRatio(1f).padding(1.dp).clip(RoundedCornerShape(if (columns >= 10) 0.dp else 3.dp))) {
-                if (pauseThumbnails) {
-                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant))
-                } else {
-                    AsyncImage(item.uri, item.name, Modifier.fillMaxSize())
+            val isSelected = selected.contains(item.uri)
+            val tileScale by animateFloatAsState(
+                targetValue = if (isSelected) 0.92f else 1f,
+                label = "media_tile_scale"
+            )
+            Box(
+                Modifier
+                    .weight(1f)
+                    .aspectRatio(1f)
+                    .padding(0.75.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                    .combinedClickable(
+                        onClick = { if (selectionMode) onSelect(item) else onOpen(item) },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onSelect(item)
+                        }
+                    )
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = tileScale
+                            scaleY = tileScale
+                        }
+                ) {
+                    if (pauseThumbnails) {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant))
+                    } else {
+                        AsyncImage(
+                            model = item.uri,
+                            contentDescription = item.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    if (item.video && columns <= 6) {
+                        Surface(
+                            Modifier.align(Alignment.BottomEnd).padding(3.dp),
+                            color = Color.Black.copy(alpha = 0.58f),
+                            shape = RoundedCornerShape(4.dp)
+                        ) {
+                            Text(
+                                "▶ ${formatDuration(item.duration)}",
+                                Modifier.padding(horizontal = 4.dp, vertical = 1.5.dp),
+                                color = Color.White,
+                                fontSize = 10.sp
+                            )
+                        }
+                    } else if (item.gif && columns <= 6) {
+                        Surface(
+                            Modifier.align(Alignment.BottomEnd).padding(3.dp),
+                            color = Color.Black.copy(alpha = 0.58f),
+                            shape = RoundedCornerShape(4.dp)
+                        ) {
+                            Text(
+                                "GIF",
+                                Modifier.padding(horizontal = 4.dp, vertical = 1.5.dp),
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    if (isSelected) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                                .border(2.dp, MaterialTheme.colorScheme.primary)
+                        )
+                    }
                 }
-                if (item.video) Surface(Modifier.align(Alignment.BottomEnd).padding(3.dp), color = Color.Black.copy(alpha = 0.58f), shape = RoundedCornerShape(4.dp)) {
-                    Text("▶ ${formatDuration(item.duration)}", Modifier.padding(horizontal = 4.dp, vertical = 2.dp), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                if (selectionMode) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(5.dp)
+                            .size(21.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.primary
+                                else Color.Black.copy(alpha = 0.28f)
+                            )
+                            .border(
+                                width = 1.5.dp,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White,
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isSelected) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = "已选中",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
                 }
-                if (selected.contains(item.uri)) Box(Modifier.fillMaxSize().background(Color(0x55315F50)))
-                Box(Modifier.fillMaxSize().combinedClickable(
-                    onClick = { if (selected.isEmpty()) onOpen(item) else onSelect(item) },
-                    onLongClick = { onSelect(item) }
-                ))
             }
         }
         repeat((columns - row.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
@@ -1592,7 +2194,12 @@ private fun AlbumsPage(
                             ).padding(vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AsyncImage(entry.uri, entry.name, Modifier.size(58.dp).clip(RoundedCornerShape(8.dp)))
+                            AsyncImage(
+                                model = entry.uri,
+                                contentDescription = entry.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(58.dp).clip(RoundedCornerShape(8.dp))
+                            )
                             Text(entry.name, Modifier.weight(1f).padding(start = 10.dp), maxLines = 1)
                             if (covers[targetAlbum.first] == entry.uri.toString()) Icon(Icons.Default.Check, "当前封面")
                         }
@@ -1679,7 +2286,12 @@ private fun AlbumCoverRow(
                         }
                     }
             ) {
-                AsyncImage(album.third.firstOrNull { it.uri.toString() == covers[album.first] }?.uri ?: album.third.firstOrNull()?.uri, album.second, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)))
+                AsyncImage(
+                    model = album.third.firstOrNull { it.uri.toString() == covers[album.first] }?.uri ?: album.third.firstOrNull()?.uri,
+                    contentDescription = album.second,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp))
+                )
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(album.second, Modifier.weight(1f).padding(top = 5.dp), maxLines = 1, style = MaterialTheme.typography.bodyMedium)
                     IconButton(onClick = { rename(album.first) }, modifier = Modifier.size(32.dp)) {
@@ -1729,7 +2341,12 @@ private fun AlbumRow(
             .padding(horizontal = 16.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AsyncImage(album.third.firstOrNull { it.uri.toString() == cover }?.uri ?: album.third.firstOrNull()?.uri, album.second, Modifier.size(68.dp).clip(RoundedCornerShape(9.dp)))
+        AsyncImage(
+            model = album.third.firstOrNull { it.uri.toString() == cover }?.uri ?: album.third.firstOrNull()?.uri,
+            contentDescription = album.second,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(68.dp).clip(RoundedCornerShape(9.dp))
+        )
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(album.second, fontWeight = FontWeight.Medium)
             Text("${album.third.size} 项 · ${album.first}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
@@ -1772,10 +2389,15 @@ private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set
         } else if (items.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("最近删除为空") }
         } else {
-            LazyColumn {
+            LazyColumn(Modifier.weight(1f)) {
                 items(items, key = { it.uri.toString() }) { item ->
                     Row(Modifier.fillMaxWidth().combinedClickable(onClick = { select(item) }, onLongClick = { select(item) }).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        AsyncImage(item.uri, item.name, Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)))
+                        AsyncImage(
+                            model = item.uri,
+                            contentDescription = item.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(64.dp).clip(RoundedCornerShape(8.dp))
+                        )
                         Column(Modifier.weight(1f).padding(start = 12.dp)) { Text(item.name); Text("已移入系统回收站", style = MaterialTheme.typography.labelSmall) }
                         Checkbox(selected.contains(item.uri), { select(item) })
                     }
@@ -1869,7 +2491,10 @@ private fun MediaViewer(
     }
     DisposableEffect(player) { onDispose { player?.release() } }
 
-    Dialog(onDismissRequest = onClose) {
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
             Box(
                 Modifier.fillMaxSize().pointerInput(index, item.uri) {

@@ -916,13 +916,26 @@ private fun GalleryApp() {
 
     if (viewerIndex >= 0 && viewerIndex < currentItems.size) {
         MediaViewer(
-            items = currentItems, startIndex = viewerIndex,
-            onClose = { viewerIndex = -1 }, onShare = { item ->
+            items = currentItems,
+            startIndex = viewerIndex,
+            darkTheme = dark,
+            onClose = { viewerIndex = -1 },
+            onShare = { item ->
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = if (item.video) "video/*" else "image/*"; putExtra(Intent.EXTRA_STREAM, item.uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 context.startActivity(Intent.createChooser(intent, "分享"))
+            },
+            onMove = { item ->
+                if (isProtectedPath(item.relativePath, protectedPaths)) {
+                    Toast.makeText(context, "该媒体位于受保护文件夹中，不能移动。", Toast.LENGTH_SHORT).show()
+                } else {
+                    selected = setOf(item.uri)
+                    moveMessage = ""
+                    viewerIndex = -1
+                    showMoveDialog = true
+                }
             },
             onDelete = { item ->
                 when {
@@ -2588,8 +2601,10 @@ private fun TrashPage(modifier: Modifier, items: List<MediaEntry>, selected: Set
 private fun MediaViewer(
     items: List<MediaEntry>,
     startIndex: Int,
+    darkTheme: Boolean,
     onClose: () -> Unit,
     onShare: (MediaEntry) -> Unit,
+    onMove: (MediaEntry) -> Unit,
     onDelete: (MediaEntry) -> Unit
 ) {
     var index by remember { mutableIntStateOf(startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))) }
@@ -2625,6 +2640,19 @@ private fun MediaViewer(
     var swipeY by remember(item.uri) { mutableFloatStateOf(0f) }
     var swipeHandled by remember(item.uri) { mutableStateOf(false) }
 
+    val viewerDateText = remember(item.time) {
+        SimpleDateFormat("yyyy年M月d日", Locale.CHINA).format(Date(item.time))
+    }
+    val viewerTimeText = remember(item.time) {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(item.time))
+    }
+
+    val useDarkChrome = darkTheme || !showBars
+    val viewerBg = if (useDarkChrome) Color.Black else Color.White
+    val barBg = if (darkTheme) Color(0xFF0A0A0A) else Color.White
+    val chromeFg = if (darkTheme) Color.White else Color(0xFF1A1A1A)
+    val chromeSubFg = if (darkTheme) Color(0xFFB0B0B0) else Color(0xFF6E6E6E)
+
     val player = remember(item.uri) {
         if (item.video) ExoPlayer.Builder(context).build().apply {
             setMediaItem(PlayerItem.fromUri(item.uri))
@@ -2638,53 +2666,68 @@ private fun MediaViewer(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(Modifier.fillMaxSize(), color = Color.Black) {
+        Surface(Modifier.fillMaxSize(), color = viewerBg) {
             Box(
-                Modifier.fillMaxSize().pointerInput(index, item.uri) {
-                    detectTransformGestures { centroid, pan, zoomChange, _ ->
-                        if (item.video) {
-                            swipeX += pan.x
-                            swipeY += pan.y
-                            if (!swipeHandled && abs(swipeX) > 95f && abs(swipeX) > abs(swipeY) * 1.2f) {
-                                index = (index + if (swipeX < 0f) 1 else -1).coerceIn(0, items.lastIndex)
-                                swipeHandled = true
-                            } else if (!swipeHandled && swipeY > 135f && swipeY > abs(swipeX) * 1.2f) {
-                                onClose()
-                                swipeHandled = true
-                            }
-                            return@detectTransformGestures
-                        }
-                        val oldScale = scale
-                        val newScale = (oldScale * zoomChange).coerceIn(1f, 5f)
-                        if (newScale > 1.015f || oldScale > 1.015f) {
-                            val center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
-                            val focal = centroid - center
-                            val ratio = newScale / oldScale
-                            var nextX = (offsetX + focal.x) * ratio - focal.x + pan.x
-                            var nextY = (offsetY + focal.y) * ratio - focal.y + pan.y
-                            val maxX = (size.width * (newScale - 1f) / 2f).coerceAtLeast(0f)
-                            val maxY = (size.height * (newScale - 1f) / 2f).coerceAtLeast(0f)
-                            nextX = nextX.coerceIn(-maxX, maxX)
-                            nextY = nextY.coerceIn(-maxY, maxY)
-                            scale = newScale
-                            offsetX = if (newScale <= 1.015f) 0f else nextX
-                            offsetY = if (newScale <= 1.015f) 0f else nextY
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(index, item.uri) {
+                        // Reset accumulated swipe offsets when all fingers lift so
+                        // separate small drags never accumulate into accidental switches.
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                            } while (event.changes.any { it.pressed })
                             swipeX = 0f
                             swipeY = 0f
                             swipeHandled = false
-                        } else {
-                            swipeX += pan.x
-                            swipeY += pan.y
-                            if (!swipeHandled && kotlin.math.abs(swipeX) > 95f && kotlin.math.abs(swipeX) > kotlin.math.abs(swipeY) * 1.2f) {
-                                index = (index + if (swipeX < 0f) 1 else -1).coerceIn(0, items.lastIndex)
-                                swipeHandled = true
-                            } else if (!swipeHandled && swipeY > 135f && swipeY > kotlin.math.abs(swipeX) * 1.2f) {
-                                onClose()
-                                swipeHandled = true
+                        }
+                    }
+                    .pointerInput(index, item.uri) {
+                        detectTransformGestures { centroid, pan, zoomChange, _ ->
+                            if (item.video) {
+                                swipeX += pan.x
+                                swipeY += pan.y
+                                if (!swipeHandled && abs(swipeX) > 95f && abs(swipeX) > abs(swipeY) * 1.2f) {
+                                    index = (index + if (swipeX < 0f) 1 else -1).coerceIn(0, items.lastIndex)
+                                    swipeHandled = true
+                                } else if (!swipeHandled && swipeY > 135f && swipeY > abs(swipeX) * 1.2f) {
+                                    onClose()
+                                    swipeHandled = true
+                                }
+                                return@detectTransformGestures
+                            }
+                            val oldScale = scale
+                            val newScale = (oldScale * zoomChange).coerceIn(1f, 5f)
+                            if (newScale > 1.015f || oldScale > 1.015f) {
+                                val center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
+                                val focal = centroid - center
+                                val ratio = newScale / oldScale
+                                var nextX = (offsetX + focal.x) * ratio - focal.x + pan.x
+                                var nextY = (offsetY + focal.y) * ratio - focal.y + pan.y
+                                val maxX = (size.width * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                                val maxY = (size.height * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                                nextX = nextX.coerceIn(-maxX, maxX)
+                                nextY = nextY.coerceIn(-maxY, maxY)
+                                scale = newScale
+                                offsetX = if (newScale <= 1.015f) 0f else nextX
+                                offsetY = if (newScale <= 1.015f) 0f else nextY
+                                swipeX = 0f
+                                swipeY = 0f
+                                swipeHandled = false
+                            } else {
+                                swipeX += pan.x
+                                swipeY += pan.y
+                                if (!swipeHandled && abs(swipeX) > 95f && abs(swipeX) > abs(swipeY) * 1.2f) {
+                                    index = (index + if (swipeX < 0f) 1 else -1).coerceIn(0, items.lastIndex)
+                                    swipeHandled = true
+                                } else if (!swipeHandled && swipeY > 135f && swipeY > abs(swipeX) * 1.2f) {
+                                    onClose()
+                                    swipeHandled = true
+                                }
                             }
                         }
                     }
-                }
             ) {
                 if (player != null) {
                     AndroidView(
@@ -2721,32 +2764,72 @@ private fun MediaViewer(
                             }
                     )
                 }
-                if (showBars) {
+
+                AnimatedVisibility(
+                    visible = showBars,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.TopCenter)
+                ) {
                     Row(
-                        Modifier.align(Alignment.TopStart).fillMaxWidth()
-                            .background(Color(0x77000000)),
+                        Modifier
+                            .fillMaxWidth()
+                            .background(barBg)
+                            .statusBarsPadding()
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = onClose) {
-                            Icon(Icons.Default.ArrowBack, null, tint = Color.White)
+                            Icon(Icons.Default.ArrowBack, contentDescription = "返回", tint = chromeFg)
                         }
-                        Text(item.name, Modifier.weight(1f), color = Color.White, maxLines = 1)
+                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                            Text(
+                                viewerDateText,
+                                color = chromeFg,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                            Text(
+                                viewerTimeText,
+                                color = chromeSubFg,
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
+                        }
                         IconButton(onClick = { showDetails = true }) {
-                            Icon(Icons.Default.Info, "详情", tint = Color.White)
-                        }
-                        IconButton(onClick = { onShare(item) }) {
-                            Icon(Icons.Default.Share, null, tint = Color.White)
-                        }
-                        IconButton(onClick = { onDelete(item) }) {
-                            Icon(Icons.Default.Delete, null, tint = Color.White)
+                            Icon(Icons.Default.Info, contentDescription = "详情", tint = chromeFg)
                         }
                     }
                 }
+
+                AnimatedVisibility(
+                    visible = showBars,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(barBg)
+                            .navigationBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ViewerBottomAction(Icons.Default.Share, "发送", chromeFg) { onShare(item) }
+                        ViewerBottomAction(Icons.Default.DriveFileMove, "移动", chromeFg) { onMove(item) }
+                        ViewerBottomAction(Icons.Default.DeleteOutline, "删除", chromeFg) { onDelete(item) }
+                        ViewerBottomAction(Icons.Default.MoreHoriz, "更多", chromeFg) { showDetails = true }
+                    }
+                }
+
                 if (!item.video && scale > 1.015f && showBars) {
                     Text(
                         "${(scale * 100).toInt()}%",
-                        Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp)
-                            .background(Color(0x77000000), RoundedCornerShape(12.dp))
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 86.dp)
+                            .background(Color(0x99000000), RoundedCornerShape(12.dp))
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall
@@ -2776,5 +2859,25 @@ private fun MediaViewer(
             },
             confirmButton = { TextButton(onClick = { showDetails = false }) { Text("关闭") } }
         )
+    }
+}
+
+@Composable
+private fun ViewerBottomAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Column(
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.height(3.dp))
+        Text(label, color = tint, fontSize = 11.sp, maxLines = 1)
     }
 }

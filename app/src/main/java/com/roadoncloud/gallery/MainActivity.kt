@@ -2253,16 +2253,65 @@ private fun AlbumsPage(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+private fun AlbumActionsMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    isPinned: Boolean,
+    onPin: () -> Unit,
+    onRename: () -> Unit,
+    onChooseCover: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onDelete: () -> Unit
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            text = { Text(if (isPinned) "取消置顶" else "置顶相册") },
+            leadingIcon = { Icon(Icons.Default.PushPin, null) },
+            onClick = { onDismiss(); onPin() }
+        )
+        DropdownMenuItem(
+            text = { Text("别名 / 重命名") },
+            leadingIcon = { Icon(Icons.Default.Edit, null) },
+            onClick = { onDismiss(); onRename() }
+        )
+        DropdownMenuItem(
+            text = { Text("更换封面") },
+            leadingIcon = { Icon(Icons.Default.Image, null) },
+            onClick = { onDismiss(); onChooseCover() }
+        )
+        DropdownMenuItem(
+            text = { Text("上移") },
+            leadingIcon = { Icon(Icons.Default.KeyboardArrowUp, null) },
+            onClick = { onDismiss(); onMoveUp() }
+        )
+        DropdownMenuItem(
+            text = { Text("下移") },
+            leadingIcon = { Icon(Icons.Default.KeyboardArrowDown, null) },
+            onClick = { onDismiss(); onMoveDown() }
+        )
+        HorizontalDivider()
+        DropdownMenuItem(
+            text = { Text("删除文件夹内容", color = MaterialTheme.colorScheme.error) },
+            leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
+            onClick = { onDismiss(); onDelete() }
+        )
+    }
+}
+
+@Composable
 private fun AlbumCoverRow(
     row: List<Triple<String, String, List<MediaEntry>>>, columns: Int,
     open: (String) -> Unit, pin: (String) -> Unit, pinned: Set<String>,
     rename: (String) -> Unit, chooseCover: (String) -> Unit, delete: (String) -> Unit,
     move: (String, Int) -> Unit, covers: Map<String, String>
 ) {
-    Row(Modifier.fillMaxWidth()) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         row.forEach { album ->
+            val isPinned = pinned.contains(album.first)
+            var menuExpanded by remember(album.first) { mutableStateOf(false) }
             Column(
-                Modifier.weight(1f).padding(5.dp)
+                Modifier.weight(1f).padding(6.dp)
                     .clickable { open(album.first) }
                     .pointerInput(album.first, columns) {
                         var dragX = 0f
@@ -2286,35 +2335,75 @@ private fun AlbumCoverRow(
                         }
                     }
             ) {
-                AsyncImage(
-                    model = album.third.firstOrNull { it.uri.toString() == covers[album.first] }?.uri ?: album.third.firstOrNull()?.uri,
-                    contentDescription = album.second,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp))
-                )
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(album.second, Modifier.weight(1f).padding(top = 5.dp), maxLines = 1, style = MaterialTheme.typography.bodyMedium)
-                    IconButton(onClick = { rename(album.first) }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Edit, "设置别名", Modifier.size(17.dp))
-                    }
-                    IconButton(onClick = { chooseCover(album.first) }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Image, "更换封面", Modifier.size(17.dp))
-                    }
-                    IconButton(onClick = { delete(album.first) }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.DeleteOutline, "删除文件夹内容", Modifier.size(17.dp))
-                    }
-                    IconButton(onClick = { pin(album.first) }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.PushPin, "置顶", Modifier.size(17.dp), tint = if (pinned.contains(album.first)) MaterialTheme.colorScheme.primary else Color.LightGray)
+                Box {
+                    AsyncImage(
+                        model = album.third.firstOrNull { it.uri.toString() == covers[album.first] }?.uri ?: album.third.firstOrNull()?.uri,
+                        contentDescription = album.second,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp))
+                    )
+                    if (isPinned) {
+                        Surface(
+                            Modifier.align(Alignment.TopStart).padding(6.dp),
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.48f)
+                        ) {
+                            Icon(
+                                Icons.Default.PushPin,
+                                contentDescription = "已置顶",
+                                tint = Color.White,
+                                modifier = Modifier.padding(4.dp).size(12.dp)
+                            )
+                        }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${album.third.size} 项", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-                    IconButton(onClick = { move(album.first, -1) }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.KeyboardArrowUp, "上移", Modifier.size(18.dp)) }
-                    IconButton(onClick = { move(album.first, 1) }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.KeyboardArrowDown, "下移", Modifier.size(18.dp)) }
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            album.second,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.Medium,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            "${album.third.size}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.MoreVert,
+                                contentDescription = "更多操作",
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        AlbumActionsMenu(
+                            expanded = menuExpanded,
+                            onDismiss = { menuExpanded = false },
+                            isPinned = isPinned,
+                            onPin = { pin(album.first) },
+                            onRename = { rename(album.first) },
+                            onChooseCover = { chooseCover(album.first) },
+                            onMoveUp = { move(album.first, -1) },
+                            onMoveDown = { move(album.first, 1) },
+                            onDelete = { delete(album.first) }
+                        )
+                    }
                 }
             }
         }
-        repeat((columns - row.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
+        repeat((columns - row.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f).padding(6.dp)) }
     }
 }
 
@@ -2325,6 +2414,7 @@ private fun AlbumRow(
     open: (String) -> Unit, pin: (String) -> Unit, rename: (String) -> Unit,
     chooseCover: (String) -> Unit, delete: (String) -> Unit, move: (String, Int) -> Unit, cover: String?
 ) {
+    var menuExpanded by remember(album.first) { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth()
             .clickable { open(album.first) }
@@ -2338,25 +2428,69 @@ private fun AlbumRow(
                     onDragCancel = { dragY = 0f }
                 ) { change, amount -> dragY += amount.y; change.consume() }
             }
-            .padding(horizontal = 16.dp, vertical = 7.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         AsyncImage(
             model = album.third.firstOrNull { it.uri.toString() == cover }?.uri ?: album.third.firstOrNull()?.uri,
             contentDescription = album.second,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.size(68.dp).clip(RoundedCornerShape(9.dp))
+            modifier = Modifier.size(68.dp).clip(RoundedCornerShape(14.dp))
         )
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(album.second, fontWeight = FontWeight.Medium)
-            Text("${album.third.size} 项 · ${album.first}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        Column(Modifier.weight(1f).padding(start = 16.dp, end = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    album.second,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (isPinned) {
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        Icons.Default.PushPin,
+                        contentDescription = "已置顶",
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "${album.third.size}",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                maxLines = 1
+            )
         }
-        IconButton(onClick = { rename(album.first) }) { Icon(Icons.Default.Edit, "设置别名") }
-        IconButton(onClick = { chooseCover(album.first) }) { Icon(Icons.Default.Image, "更换封面") }
-        IconButton(onClick = { delete(album.first) }) { Icon(Icons.Default.DeleteOutline, "删除文件夹内容") }
-        IconButton(onClick = { move(album.first, -1) }) { Icon(Icons.Default.KeyboardArrowUp, "上移") }
-        IconButton(onClick = { move(album.first, 1) }) { Icon(Icons.Default.KeyboardArrowDown, "下移") }
-        IconButton(onClick = { pin(album.first) }) { Icon(Icons.Default.PushPin, null, tint = if (isPinned) MaterialTheme.colorScheme.primary else Color.LightGray) }
+        Box {
+            IconButton(onClick = { menuExpanded = true }) {
+                Icon(
+                    Icons.Default.MoreVert,
+                    contentDescription = "更多操作",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            AlbumActionsMenu(
+                expanded = menuExpanded,
+                onDismiss = { menuExpanded = false },
+                isPinned = isPinned,
+                onPin = { pin(album.first) },
+                onRename = { rename(album.first) },
+                onChooseCover = { chooseCover(album.first) },
+                onMoveUp = { move(album.first, -1) },
+                onMoveDown = { move(album.first, 1) },
+                onDelete = { delete(album.first) }
+            )
+        }
+        Icon(
+            Icons.Default.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 

@@ -34,6 +34,7 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
@@ -771,6 +772,7 @@ private fun GalleryApp() {
                     showSourceAlbum = albumPath == null,
                     albumAliases = albumAliases,
                     onSelect = { selected = toggle(selected, it.uri) },
+                    onSetSelected = { selected = it },
                     onToggleGroup = { group ->
                         val ids = group.map { it.uri }.toSet()
                         selected = if (ids.isNotEmpty() && ids.all { selected.contains(it) }) selected - ids else selected + ids
@@ -1060,6 +1062,7 @@ private fun Timeline(
     showSourceAlbum: Boolean,
     albumAliases: Map<String, String>,
     onSelect: (MediaEntry) -> Unit,
+    onSetSelected: (Set<Uri>) -> Unit,
     onToggleGroup: (List<MediaEntry>) -> Unit,
     onOpen: (MediaEntry) -> Unit,
     onOpenFolder: (String) -> Unit
@@ -1193,9 +1196,45 @@ private fun Timeline(
             if (item is TimelineItem.Header) idx to item.railLabel else null
         }
     }
+    val orderedUris = remember(timelineItems) {
+        buildList {
+            timelineItems.forEach { item ->
+                if (item is TimelineItem.PhotoRow) item.items.forEach { add(it.uri) }
+            }
+        }
+    }
+    val uriOrderIndex = remember(orderedUris) {
+        orderedUris.withIndex().associate { it.value to it.index }
+    }
 
     val currentColumnsState = rememberUpdatedState(columns)
     val currentItemsState = rememberUpdatedState(timelineItems)
+    val currentOrderedUris by rememberUpdatedState(orderedUris)
+    val currentUriOrderIndex by rememberUpdatedState(uriOrderIndex)
+    val currentSelected by rememberUpdatedState(selected)
+    val currentOnSetSelected by rememberUpdatedState(onSetSelected)
+
+    var dragAutoScrollSpeed by remember(key) { mutableFloatStateOf(0f) }
+    LaunchedEffect(dragAutoScrollSpeed) {
+        while (dragAutoScrollSpeed != 0f) {
+            listState.scrollBy(dragAutoScrollSpeed)
+            delay(16L)
+        }
+    }
+
+    fun hitTestUri(offset: androidx.compose.ui.geometry.Offset): Uri? {
+        val layout = listState.layoutInfo
+        val itemInfo = layout.visibleItemsInfo.firstOrNull { info ->
+            offset.y >= info.offset && offset.y < info.offset + info.size
+        } ?: return null
+        val row = currentItemsState.value.getOrNull(itemInfo.index) as? TimelineItem.PhotoRow
+            ?: return null
+        val cols = currentColumnsState.value.coerceAtLeast(1)
+        val colWidth = layout.viewportSize.width.toFloat() / cols
+        if (colWidth <= 0f) return null
+        val col = (offset.x / colWidth).toInt().coerceIn(0, row.items.lastIndex)
+        return row.items.getOrNull(col)?.uri
+    }
     var pendingAnchorUri by remember(key) { mutableStateOf<String?>(null) }
     var pendingAnchorOffset by remember(key) { mutableIntStateOf(0) }
 
@@ -1322,6 +1361,63 @@ private fun Timeline(
                     .graphicsLayer {
                         scaleX = animatedPreviewScale
                         scaleY = animatedPreviewScale
+                    }
+                    .pointerInput(key) {
+                        var startIdx = -1
+                        var selectTarget = true
+                        var baseSelected = emptySet<Uri>()
+                        val edgePx = 64.dp.toPx()
+                        val maxScrollPx = 18.dp.toPx()
+
+                        fun updateRange(position: androidx.compose.ui.geometry.Offset) {
+                            if (startIdx < 0) return
+                            val currentUri = hitTestUri(position) ?: return
+                            val currentIdx = currentUriOrderIndex[currentUri] ?: return
+                            val list = currentOrderedUris
+                            val from = minOf(startIdx, currentIdx).coerceIn(0, (list.size - 1).coerceAtLeast(0))
+                            val to = maxOf(startIdx, currentIdx).coerceIn(0, (list.size - 1).coerceAtLeast(0))
+                            if (from <= to && list.isNotEmpty()) {
+                                val range = list.subList(from, to + 1)
+                                currentOnSetSelected(
+                                    if (selectTarget) baseSelected + range else baseSelected - range
+                                )
+                            }
+                        }
+
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { startOffset ->
+                                val uri = hitTestUri(startOffset)
+                                val idx = uri?.let { currentUriOrderIndex[it] }
+                                if (uri != null && idx != null) {
+                                    startIdx = idx
+                                    baseSelected = currentSelected
+                                    selectTarget = !baseSelected.contains(uri)
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    updateRange(startOffset)
+                                }
+                            },
+                            onDragEnd = {
+                                startIdx = -1
+                                dragAutoScrollSpeed = 0f
+                            },
+                            onDragCancel = {
+                                startIdx = -1
+                                dragAutoScrollSpeed = 0f
+                            },
+                            onDrag = { change, _ ->
+                                if (startIdx >= 0) {
+                                    change.consume()
+                                    val y = change.position.y
+                                    val height = listState.layoutInfo.viewportSize.height.toFloat()
+                                    dragAutoScrollSpeed = when {
+                                        y < edgePx -> -maxScrollPx * ((edgePx - y) / edgePx).coerceIn(0.25f, 1f)
+                                        y > height - edgePx -> maxScrollPx * ((y - (height - edgePx)) / edgePx).coerceIn(0.25f, 1f)
+                                        else -> 0f
+                                    }
+                                    updateRange(change.position)
+                                }
+                            }
+                        )
                     },
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {

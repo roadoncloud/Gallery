@@ -362,6 +362,7 @@ private fun GalleryApp() {
     var permission by remember { mutableStateOf(hasAnyMediaAccess(context)) }
     var media by remember { mutableStateOf(emptyList<MediaEntry>()) }
     var trash by remember { mutableStateOf(emptyList<MediaEntry>()) }
+    var hasLoadedMedia by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
     var albumPath by remember { mutableStateOf<String?>(null) }
     var special by remember { mutableStateOf(SpecialAlbum.ALL) }
@@ -433,8 +434,8 @@ private fun GalleryApp() {
         // Collapse bursts into one scan instead of launching several full EXIF passes.
         refreshJob?.cancel()
         refreshJob = scope.launch {
-            delay(120L)
-            // Show the last local snapshot immediately on cold start; MediaStore remains authoritative.
+            val isColdStart = !hasLoadedMedia && media.isEmpty()
+            // On cold start, read the cached Room snapshot immediately so photos appear right away.
             val cached = withContext(Dispatchers.IO) { mediaIndexDao.getAll() }
             if (media.isEmpty() && cached.isNotEmpty() && hasFullMediaAccess(context)) {
                 media = cached.map { row ->
@@ -445,6 +446,7 @@ private fun GalleryApp() {
                     )
                 }.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
             }
+            if (!isColdStart) delay(120L)
             val cachedByUri = cached.associateBy { it.uri }
             val generation = withContext(Dispatchers.IO) { mediaIndexDao.maxGeneration() + 1L }
             val result = withContext(Dispatchers.IO) {
@@ -452,6 +454,7 @@ private fun GalleryApp() {
             }
             media = result.first.entries
             trash = result.second.entries
+            hasLoadedMedia = true
             if (result.first.imagesComplete || result.first.videosComplete) withContext(Dispatchers.IO) {
                 // Mark existing rows in bounded batches so large libraries never exceed
                 // SQLite's bind-parameter limit. Only changed/new rows are rewritten.
@@ -762,6 +765,7 @@ private fun GalleryApp() {
                     Modifier.padding(padding),
                     currentItems,
                     key = albumPath ?: special.name,
+                    isLoading = !hasLoadedMedia && media.isEmpty(),
                     selected = selected,
                     selectionMode = selectionMode,
                     showSourceAlbum = albumPath == null,
@@ -1037,6 +1041,7 @@ private fun Timeline(
     modifier: Modifier,
     media: List<MediaEntry>,
     key: String,
+    isLoading: Boolean = false,
     selected: Set<Uri>,
     selectionMode: Boolean,
     showSourceAlbum: Boolean,
@@ -1290,7 +1295,11 @@ private fun Timeline(
     ) {
         if (media.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("没有找到媒体", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (isLoading) {
+                    CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(32.dp))
+                } else {
+                    Text("没有找到媒体", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         } else {
             LazyColumn(

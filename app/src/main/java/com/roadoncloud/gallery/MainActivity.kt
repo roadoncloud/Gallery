@@ -1511,15 +1511,17 @@ private fun Timeline(
                 }
             }
 
-            TimelineFastScrollbar(
-                modifier = Modifier.align(Alignment.CenterEnd),
-                listState = listState,
-                totalItems = timelineItems.size,
-                headerIndices = headerIndices,
-                onScrollTo = { index ->
-                    scrollScope.launch { listState.scrollToItem(index) }
-                }
-            )
+            if (!selectionMode) {
+                TimelineFastScrollbar(
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    listState = listState,
+                    totalItems = timelineItems.size,
+                    headerIndices = headerIndices,
+                    onScrollTo = { index ->
+                        scrollScope.launch { listState.scrollToItem(index) }
+                    }
+                )
+            }
         }
 
         AnimatedVisibility(
@@ -1558,6 +1560,16 @@ private fun TimelineFastScrollbar(
     var showBubble by remember { mutableStateOf(false) }
     var activeLabel by remember { mutableStateOf("") }
     var hideBubbleTick by remember { mutableIntStateOf(0) }
+    var scrollbarVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(listState.isScrollInProgress, isDragging) {
+        if (listState.isScrollInProgress || isDragging) {
+            scrollbarVisible = true
+        } else if (scrollbarVisible) {
+            delay(1200L)
+            scrollbarVisible = false
+        }
+    }
 
     LaunchedEffect(hideBubbleTick, isDragging) {
         if (!isDragging && hideBubbleTick > 0) {
@@ -1606,36 +1618,42 @@ private fun TimelineFastScrollbar(
         showBubble = activeLabel.isNotBlank()
     }
 
-    Box(modifier.fillMaxHeight()) {
-        if (showBubble && activeLabel.isNotBlank()) {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset {
-                        val bubbleOffset = (thumbTopPx + thumbHeightPx / 2f - with(density) { 18.dp.toPx() })
-                            .coerceIn(0f, (trackHeightPx - with(density) { 36.dp.toPx() }).coerceAtLeast(0f))
-                        IntOffset(x = -with(density) { 34.dp.toPx() }.roundToInt(), y = bubbleOffset.roundToInt())
-                    },
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.90f),
-                shadowElevation = 3.dp
-            ) {
-                Text(
-                    activeLabel,
-                    Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                    color = MaterialTheme.colorScheme.inverseOnSurface,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1
-                )
+    AnimatedVisibility(
+        visible = scrollbarVisible || isDragging,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = modifier.fillMaxHeight()
+    ) {
+        Box(Modifier.fillMaxHeight()) {
+            if (showBubble && activeLabel.isNotBlank()) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset {
+                            val bubbleOffset = (thumbTopPx + thumbHeightPx / 2f - with(density) { 18.dp.toPx() })
+                                .coerceIn(0f, (trackHeightPx - with(density) { 36.dp.toPx() }).coerceAtLeast(0f))
+                            IntOffset(x = -with(density) { 34.dp.toPx() }.roundToInt(), y = bubbleOffset.roundToInt())
+                        },
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.90f),
+                    shadowElevation = 3.dp
+                ) {
+                    Text(
+                        activeLabel,
+                        Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
             }
-        }
 
-        Box(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .width(28.dp)
-                .onSizeChanged { trackHeightPx = it.height }
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(28.dp)
+                    .onSizeChanged { trackHeightPx = it.height }
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
                         isDragging = true
@@ -1694,6 +1712,7 @@ private fun TimelineFastScrollbar(
                     )
             )
         }
+    }
     }
 }
 

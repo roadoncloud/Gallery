@@ -1661,6 +1661,13 @@ private fun Timeline(
                     },
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
+                if (timelineItems.isEmpty() && media.isNotEmpty()) {
+                    item {
+                        Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(32.dp))
+                        }
+                    }
+                }
                 items(
                     items = timelineItems,
                     key = { it.key },

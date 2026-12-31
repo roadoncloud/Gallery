@@ -164,8 +164,10 @@ private fun hasFullMediaAccess(context: Context): Boolean = if (Build.VERSION.SD
 }
 
 private fun captureTime(context: Context, uri: Uri, taken: Long, modified: Long, video: Boolean): Long {
-    // The capture-time priority is intentional: embedded original EXIF first,
-    // then MediaStore DATE_TAKEN, and finally the file modification timestamp.
+    // MediaStore DATE_TAKEN is normally populated from the image metadata.
+    // Use it first to avoid opening every original file during a cold-start scan.
+    if (taken > 0L) return taken
+    // Only fall back to EXIF when MediaStore has no capture timestamp.
     if (!video) {
         try {
             context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -177,7 +179,6 @@ private fun captureTime(context: Context, uri: Uri, taken: Long, modified: Long,
             }
         } catch (_: Exception) { }
     }
-    if (taken > 0L) return taken
     return if (modified > 0L) modified * 1000L else 0L
 }
 
@@ -435,52 +436,66 @@ private fun GalleryApp() {
         // Collapse bursts into one scan instead of launching several full EXIF passes.
         refreshJob?.cancel()
         refreshJob = scope.launch {
-            val isColdStart = !hasLoadedMedia && media.isEmpty()
-            // On cold start, read the cached Room snapshot immediately so photos appear right away.
-            val cached = withContext(Dispatchers.IO) { mediaIndexDao.getAll() }
-            if (media.isEmpty() && cached.isNotEmpty() && hasFullMediaAccess(context)) {
-                media = cached.map { row ->
-                    val path = row.relativePath
-                    MediaEntry(
-                        Uri.parse(row.uri), row.name, path, path + row.name, row.time,
-                        row.video, row.gif, row.size, row.duration, row.width, row.height, row.mime, row.dateModified
-                    )
-                }.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
-            }
-            if (!isColdStart) delay(120L)
-            val cachedByUri = cached.associateBy { it.uri }
-            val generation = withContext(Dispatchers.IO) { mediaIndexDao.maxGeneration() + 1L }
-            val result = withContext(Dispatchers.IO) {
-                scanMedia(context, cachedByUri = cachedByUri) to scanMedia(context, true)
-            }
-            media = result.first.entries
-            trash = result.second.entries
-            hasLoadedMedia = true
-            if (result.first.imagesComplete || result.first.videosComplete) withContext(Dispatchers.IO) {
-                // Mark existing rows in bounded batches so large libraries never exceed
-                // SQLite's bind-parameter limit. Only changed/new rows are rewritten.
-                result.first.entries.map { it.uri.toString() }.chunked(400).forEach { batch ->
-                    mediaIndexDao.markSeen(batch, generation)
-                }
-                val changedRows = result.first.entries.filter { entry ->
-                    val old = cachedByUri[entry.uri.toString()]
-                    old == null || old.name != entry.name || old.relativePath != entry.relativePath ||
-                        old.time != entry.time || old.video != entry.video || old.gif != entry.gif ||
-                        old.size != entry.size || old.duration != entry.duration ||
-                        old.width != entry.width || old.height != entry.height ||
-                        old.mime != entry.mime || old.dateModified != entry.dateModified
-                }
-                if (changedRows.isNotEmpty()) {
-                    mediaIndexDao.insertAll(changedRows.map { entry ->
-                        MediaIndexEntity(
-                            entry.uri.toString(), entry.name, entry.relativePath, entry.time,
-                            entry.video, entry.gif, entry.size, entry.duration,
-                            entry.width, entry.height, entry.mime, entry.dateModified, generation
+            try {
+                val isColdStart = !hasLoadedMedia && media.isEmpty()
+                // On cold start, publish the last Room snapshot before querying MediaStore.
+                val cached = withContext(Dispatchers.IO) { mediaIndexDao.getAll() }
+                if (media.isEmpty() && cached.isNotEmpty() && hasFullMediaAccess(context)) {
+                    media = cached.map { row ->
+                        val path = row.relativePath
+                        MediaEntry(
+                            Uri.parse(row.uri), row.name, path, path + row.name, row.time,
+                            row.video, row.gif, row.size, row.duration, row.width, row.height, row.mime, row.dateModified
                         )
-                    })
+                    }.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
                 }
-                if (result.first.imagesComplete) mediaIndexDao.deleteNotSeen(generation, false)
-                if (result.first.videosComplete) mediaIndexDao.deleteNotSeen(generation, true)
+                if (!isColdStart) delay(120L)
+                val cachedByUri = cached.associateBy { it.uri }
+                val generation = withContext(Dispatchers.IO) { mediaIndexDao.maxGeneration() + 1L }
+
+                // Load and display the main library first. Trash is secondary and must
+                // not keep the main timeline showing its startup spinner.
+                val mainResult = withContext(Dispatchers.IO) {
+                    scanMedia(context, cachedByUri = cachedByUri)
+                }
+                media = mainResult.entries
+                hasLoadedMedia = true
+
+                if (mainResult.imagesComplete || mainResult.videosComplete) withContext(Dispatchers.IO) {
+                    // Mark existing rows in bounded batches so large libraries never exceed
+                    // SQLite's bind-parameter limit. Only changed/new rows are rewritten.
+                    mainResult.entries.map { it.uri.toString() }.chunked(400).forEach { batch ->
+                        mediaIndexDao.markSeen(batch, generation)
+                    }
+                    val changedRows = mainResult.entries.filter { entry ->
+                        val old = cachedByUri[entry.uri.toString()]
+                        old == null || old.name != entry.name || old.relativePath != entry.relativePath ||
+                            old.time != entry.time || old.video != entry.video || old.gif != entry.gif ||
+                            old.size != entry.size || old.duration != entry.duration ||
+                            old.width != entry.width || old.height != entry.height ||
+                            old.mime != entry.mime || old.dateModified != entry.dateModified
+                    }
+                    if (changedRows.isNotEmpty()) {
+                        mediaIndexDao.insertAll(changedRows.map { entry ->
+                            MediaIndexEntity(
+                                entry.uri.toString(), entry.name, entry.relativePath, entry.time,
+                                entry.video, entry.gif, entry.size, entry.duration,
+                                entry.width, entry.height, entry.mime, entry.dateModified, generation
+                            )
+                        })
+                    }
+                    if (mainResult.imagesComplete) mediaIndexDao.deleteNotSeen(generation, false)
+                    if (mainResult.videosComplete) mediaIndexDao.deleteNotSeen(generation, true)
+                }
+
+                // Refresh the trash list after the primary gallery is already usable.
+                val trashResult = withContext(Dispatchers.IO) { scanMedia(context, true) }
+                trash = trashResult.entries
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Never leave the UI in an endless loading state after a scan/database error.
+                hasLoadedMedia = true
             }
         }
     }

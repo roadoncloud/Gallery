@@ -353,6 +353,92 @@ private sealed interface TimelineItem {
     ) : TimelineItem
 }
 
+private data class TimelineData(
+    val items: List<TimelineItem> = emptyList(),
+    val headerIndices: List<Pair<Int, String>> = emptyList(),
+    val orderedUris: List<Uri> = emptyList(),
+    val uriOrderIndex: Map<Uri, Int> = emptyMap()
+)
+
+private fun buildTimelineData(
+    media: List<MediaEntry>,
+    level: TimelineLevel,
+    columns: Int,
+    showSourceAlbum: Boolean,
+    albumAliases: Map<String, String>,
+    nowMs: Long
+): TimelineData {
+    val result = mutableListOf<TimelineItem>()
+    if (media.isNotEmpty()) {
+        when (level) {
+            TimelineLevel.DAY -> {
+                val runs = mutableListOf<Triple<String, String, MutableList<MediaEntry>>>()
+                for (entry in media) {
+                    val day = dayKey(entry.time)
+                    val path = entry.relativePath
+                    val last = runs.lastOrNull()
+                    if (last != null && last.first == day && last.second == path) {
+                        last.third += entry
+                    } else {
+                        runs += Triple(day, path, mutableListOf(entry))
+                    }
+                }
+                runs.forEachIndexed { runIdx, (day, path, entries) ->
+                    val newestTime = entries.maxOfOrNull { it.time } ?: 0L
+                    val label = if (path.isNotBlank()) albumDisplayName(path, albumAliases) else null
+                    result += TimelineItem.Header(
+                        key = "h_${day}_${path}_$runIdx",
+                        title = formatGroupTime(newestTime, nowMs),
+                        countLabel = formatGroupCount(entries),
+                        entries = entries,
+                        folderPath = if (showSourceAlbum && path.isNotBlank()) path else null,
+                        folderLabel = if (showSourceAlbum) label else null,
+                        railLabel = prettyDay(day)
+                    )
+                    entries.chunked(columns).forEach { row ->
+                        result += TimelineItem.PhotoRow(key = "r_${runIdx}_${row.first().uri}", items = row)
+                    }
+                }
+            }
+            TimelineLevel.MONTH -> {
+                val grouped = media.groupBy { monthKey(it.time) }.toSortedMap(compareByDescending { it })
+                grouped.forEach { (period, entries) ->
+                    val title = period.replace("-", "年") + "月"
+                    result += TimelineItem.Header(
+                        key = "hm_$period", title = title, countLabel = formatGroupCount(entries),
+                        entries = entries, folderPath = null, folderLabel = null, railLabel = title
+                    )
+                    entries.chunked(columns).forEach { row ->
+                        result += TimelineItem.PhotoRow(key = "rm_${period}_${row.first().uri}", items = row)
+                    }
+                }
+            }
+            TimelineLevel.YEAR -> {
+                val grouped = media.groupBy { yearKey(it.time) }.toSortedMap(compareByDescending { it })
+                grouped.forEach { (period, entries) ->
+                    val title = "${period}年"
+                    result += TimelineItem.Header(
+                        key = "hy_$period", title = title, countLabel = formatGroupCount(entries),
+                        entries = entries, folderPath = null, folderLabel = null, railLabel = title
+                    )
+                    entries.chunked(columns).forEach { row ->
+                        result += TimelineItem.PhotoRow(key = "ry_${period}_${row.first().uri}", items = row)
+                    }
+                }
+            }
+        }
+    }
+    val headers = result.mapIndexedNotNull { index, item ->
+        if (item is TimelineItem.Header) index to item.railLabel else null
+    }
+    val uris = buildList {
+        result.forEach { item -> if (item is TimelineItem.PhotoRow) item.items.forEach { add(it.uri) } }
+    }
+    val uriIndex = HashMap<Uri, Int>(uris.size)
+    uris.forEachIndexed { index, uri -> uriIndex[uri] = index }
+    return TimelineData(result, headers, uris, uriIndex)
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryApp() {
@@ -441,13 +527,17 @@ private fun GalleryApp() {
                 // On cold start, publish the last Room snapshot before querying MediaStore.
                 val cached = withContext(Dispatchers.IO) { mediaIndexDao.getAll() }
                 if (media.isEmpty() && cached.isNotEmpty() && hasFullMediaAccess(context)) {
-                    media = cached.map { row ->
-                        val path = row.relativePath
-                        MediaEntry(
-                            Uri.parse(row.uri), row.name, path, path + row.name, row.time,
-                            row.video, row.gif, row.size, row.duration, row.width, row.height, row.mime, row.dateModified
-                        )
-                    }.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
+                    val cachedSnapshot = withContext(Dispatchers.Default) {
+                        cached.map { row ->
+                            val path = row.relativePath
+                            MediaEntry(
+                                Uri.parse(row.uri), row.name, path, path + row.name, row.time,
+                                row.video, row.gif, row.size, row.duration, row.width, row.height, row.mime, row.dateModified
+                            )
+                        }.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
+                    }
+                    media = cachedSnapshot
+                    hasLoadedMedia = true
                 }
                 if (!isColdStart) delay(120L)
                 val cachedByUri = cached.associateBy { it.uri }
@@ -1343,104 +1433,19 @@ private fun Timeline(
         }
     }
 
-    val timelineItems = remember(media, level, columns, showSourceAlbum, albumAliases, nowMs) {
-        val result = mutableListOf<TimelineItem>()
-        if (media.isEmpty()) return@remember result
-        when (level) {
-            TimelineLevel.DAY -> {
-                val runs = mutableListOf<Triple<String, String, MutableList<MediaEntry>>>()
-                for (entry in media) {
-                    val day = dayKey(entry.time)
-                    val path = entry.relativePath
-                    val last = runs.lastOrNull()
-                    if (last != null && last.first == day && last.second == path) {
-                        last.third += entry
-                    } else {
-                        runs += Triple(day, path, mutableListOf(entry))
-                    }
-                }
-                runs.forEachIndexed { runIdx, (day, path, entries) ->
-                    val newestTime = entries.maxOfOrNull { it.time } ?: 0L
-                    val label = if (path.isNotBlank()) albumDisplayName(path, albumAliases) else null
-                    val headerKey = "h_${day}_${path}_$runIdx"
-                    result += TimelineItem.Header(
-                        key = headerKey,
-                        title = formatGroupTime(newestTime, nowMs),
-                        countLabel = formatGroupCount(entries),
-                        entries = entries,
-                        folderPath = if (showSourceAlbum && path.isNotBlank()) path else null,
-                        folderLabel = if (showSourceAlbum) label else null,
-                        railLabel = prettyDay(day)
-                    )
-                    entries.chunked(columns).forEach { row ->
-                        result += TimelineItem.PhotoRow(
-                            key = "r_${runIdx}_${row.first().uri}",
-                            items = row
-                        )
-                    }
-                }
-            }
-            TimelineLevel.MONTH -> {
-                val grouped = media.groupBy { monthKey(it.time) }.toSortedMap(compareByDescending { it })
-                grouped.forEach { (period, entries) ->
-                    val title = period.replace("-", "年") + "月"
-                    result += TimelineItem.Header(
-                        key = "hm_$period",
-                        title = title,
-                        countLabel = formatGroupCount(entries),
-                        entries = entries,
-                        folderPath = null,
-                        folderLabel = null,
-                        railLabel = title
-                    )
-                    entries.chunked(columns).forEach { row ->
-                        result += TimelineItem.PhotoRow(
-                            key = "rm_${period}_${row.first().uri}",
-                            items = row
-                        )
-                    }
-                }
-            }
-            TimelineLevel.YEAR -> {
-                val grouped = media.groupBy { yearKey(it.time) }.toSortedMap(compareByDescending { it })
-                grouped.forEach { (period, entries) ->
-                    val title = "${period}年"
-                    result += TimelineItem.Header(
-                        key = "hy_$period",
-                        title = title,
-                        countLabel = formatGroupCount(entries),
-                        entries = entries,
-                        folderPath = null,
-                        folderLabel = null,
-                        railLabel = title
-                    )
-                    entries.chunked(columns).forEach { row ->
-                        result += TimelineItem.PhotoRow(
-                            key = "ry_${period}_${row.first().uri}",
-                            items = row
-                        )
-                    }
-                }
-            }
-        }
-        result
-    }
-
-    val headerIndices = remember(timelineItems) {
-        timelineItems.mapIndexedNotNull { idx, item ->
-            if (item is TimelineItem.Header) idx to item.railLabel else null
+    var timelineData by remember(key) { mutableStateOf(TimelineData()) }
+    LaunchedEffect(media, level, columns, showSourceAlbum, albumAliases, nowMs) {
+        val mediaSnapshot = media
+        val aliasesSnapshot = albumAliases
+        val nowSnapshot = nowMs
+        timelineData = withContext(Dispatchers.Default) {
+            buildTimelineData(mediaSnapshot, level, columns, showSourceAlbum, aliasesSnapshot, nowSnapshot)
         }
     }
-    val orderedUris = remember(timelineItems) {
-        buildList {
-            timelineItems.forEach { item ->
-                if (item is TimelineItem.PhotoRow) item.items.forEach { add(it.uri) }
-            }
-        }
-    }
-    val uriOrderIndex = remember(orderedUris) {
-        orderedUris.withIndex().associate { it.value to it.index }
-    }
+    val timelineItems = timelineData.items
+    val headerIndices = timelineData.headerIndices
+    val orderedUris = timelineData.orderedUris
+    val uriOrderIndex = timelineData.uriOrderIndex
 
     val currentColumnsState = rememberUpdatedState(columns)
     val currentItemsState = rememberUpdatedState(timelineItems)

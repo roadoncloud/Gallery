@@ -1580,8 +1580,7 @@ private fun TimelineFastScrollbar(
 
     val canScroll by remember(totalItems) {
         derivedStateOf {
-            val layout = listState.layoutInfo
-            totalItems > 1 && totalItems > layout.visibleItemsInfo.size
+            totalItems > 1 && listState.layoutInfo.totalItemsCount > listState.layoutInfo.visibleItemsInfo.size
         }
     }
     if (!canScroll) return
@@ -1589,76 +1588,43 @@ private fun TimelineFastScrollbar(
     val scrollFraction by remember(totalItems) {
         derivedStateOf {
             val layout = listState.layoutInfo
-            val visibleCount = layout.visibleItemsInfo.size.coerceAtLeast(1)
-            val scrollable = (totalItems - visibleCount).coerceAtLeast(1)
-            (listState.firstVisibleItemIndex.toFloat() / scrollable).coerceIn(0f, 1f)
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val maxIndex = (layout.totalItemsCount - 1).coerceAtLeast(1)
+            (listState.firstVisibleItemIndex.toFloat() / maxIndex).coerceIn(0f, 1f)
         }
     }
 
     val thumbHeightDp = if (isDragging) 52.dp else 44.dp
     val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
-    val displayFraction = if (isDragging) dragFraction else scrollFraction
     val maxThumbTop = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+    val displayFraction = if (isDragging) dragFraction else scrollFraction
     val thumbTopPx = (displayFraction * maxThumbTop).roundToInt()
-
     val currentTotalItems by rememberUpdatedState(totalItems)
     val currentHeaders by rememberUpdatedState(headerIndices)
 
     fun jumpToY(yPx: Float) {
-        if (trackHeightPx <= 0) return
-        val frac = ((yPx - thumbHeightPx / 2f) / maxThumbTop).coerceIn(0f, 1f)
-        dragFraction = frac
-        val layout = listState.layoutInfo
-        val visibleCount = layout.visibleItemsInfo.size.coerceAtLeast(1)
-        val scrollable = (currentTotalItems - visibleCount).coerceAtLeast(1)
-        val target = (frac * scrollable).roundToInt().coerceIn(0, (currentTotalItems - 1).coerceAtLeast(0))
+        if (trackHeightPx <= 0 || currentTotalItems <= 0) return
+        val fraction = ((yPx - thumbHeightPx / 2f) / maxThumbTop).coerceIn(0f, 1f)
+        dragFraction = fraction
+        val target = (fraction * (currentTotalItems - 1).coerceAtLeast(0))
+            .roundToInt().coerceIn(0, currentTotalItems - 1)
         onScrollTo(target)
         activeLabel = currentHeaders.lastOrNull { it.first <= target }?.second
             ?: currentHeaders.firstOrNull()?.second.orEmpty()
         showBubble = activeLabel.isNotBlank()
     }
 
-    AnimatedVisibility(
-        visible = scrollbarVisible || isDragging,
-        enter = fadeIn(),
-        exit = fadeOut(),
-        modifier = modifier.fillMaxHeight()
-    ) {
-        Box(Modifier.fillMaxHeight()) {
-            if (showBubble && activeLabel.isNotBlank()) {
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset {
-                            val bubbleOffset = (thumbTopPx + thumbHeightPx / 2f - with(density) { 18.dp.toPx() })
-                                .coerceIn(0f, (trackHeightPx - with(density) { 36.dp.toPx() }).coerceAtLeast(0f))
-                            IntOffset(x = -with(density) { 34.dp.toPx() }.roundToInt(), y = bubbleOffset.roundToInt())
-                        },
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.90f),
-                    shadowElevation = 3.dp
-                ) {
-                    Text(
-                        activeLabel,
-                        Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                        color = MaterialTheme.colorScheme.inverseOnSurface,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1
-                    )
-                }
-            }
-
-            Box(
-                Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .width(28.dp)
-                    .onSizeChanged { trackHeightPx = it.height }
+    // Keep this full-height hit area composed even while the visual scrollbar is hidden.
+    Box(modifier = modifier.fillMaxHeight()) {
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(36.dp)
+                .onSizeChanged { trackHeightPx = it.height }
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
-                        isDragging = true
                         jumpToY(offset.y)
-                        isDragging = false
                         hideBubbleTick++
                     }
                 }
@@ -1683,36 +1649,70 @@ private fun TimelineFastScrollbar(
                     )
                 }
         ) {
-            // Subtle full-height vertical track along the right edge
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = 5.dp, top = 4.dp, bottom = 4.dp)
-                    .fillMaxHeight()
-                    .width(if (isDragging) 3.dp else 2.dp)
-                    .clip(CircleShape)
-                    .background(
-                        MaterialTheme.colorScheme.onSurface.copy(
-                            alpha = if (isDragging) 0.16f else 0.08f
-                        )
+            AnimatedVisibility(
+                visible = scrollbarVisible || isDragging,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 5.dp, top = 4.dp, bottom = 4.dp)
+                            .fillMaxHeight()
+                            .width(if (isDragging) 3.dp else 2.dp)
+                            .clip(CircleShape)
+                            .background(
+                                MaterialTheme.colorScheme.onSurface.copy(
+                                    alpha = if (isDragging) 0.16f else 0.08f
+                                )
+                            )
                     )
-            )
-            // Draggable full-range thumb pill
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .offset { IntOffset(x = 0, y = thumbTopPx) }
-                    .padding(end = if (isDragging) 3.dp else 4.dp)
-                    .width(if (isDragging) 7.dp else 4.dp)
-                    .height(thumbHeightDp)
-                    .clip(CircleShape)
-                    .background(
-                        if (isDragging) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f)
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .offset { IntOffset(x = 0, y = thumbTopPx) }
+                            .padding(end = if (isDragging) 3.dp else 4.dp)
+                            .width(if (isDragging) 7.dp else 4.dp)
+                            .height(thumbHeightDp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isDragging) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f)
+                            )
                     )
-            )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showBubble && activeLabel.isNotBlank() && (scrollbarVisible || isDragging),
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset {
+                            val bubbleHeight = with(density) { 36.dp.toPx() }
+                            val y = (thumbTopPx + thumbHeightPx / 2f - bubbleHeight / 2f)
+                                .coerceIn(0f, (trackHeightPx - bubbleHeight).coerceAtLeast(0f))
+                            IntOffset(x = -with(density) { 42.dp.toPx() }.roundToInt(), y = y.roundToInt())
+                        },
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
+                    shadowElevation = 3.dp
+                ) {
+                    Text(
+                        activeLabel,
+                        Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+            }
         }
-    }
     }
 }
 

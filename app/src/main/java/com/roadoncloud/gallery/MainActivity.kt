@@ -540,7 +540,7 @@ private fun GalleryApp() {
                     hasLoadedMedia = true
                 }
                 if (!isColdStart) delay(120L)
-                val cachedByUri = cached.associateBy { it.uri }
+                val cachedByUri = withContext(Dispatchers.Default) { cached.associateBy { it.uri } }
                 val generation = withContext(Dispatchers.IO) { mediaIndexDao.maxGeneration() + 1L }
 
                 // Load and display the main library first. Trash is secondary and must

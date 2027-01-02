@@ -502,7 +502,9 @@ private fun GalleryApp() {
             special = runCatching {
                 SpecialAlbum.valueOf(stored[GallerySettingKeys.activeSpecial] ?: SpecialAlbum.ALL.name)
             }.getOrDefault(SpecialAlbum.ALL)
-            showAllPhotosFromAlbums = stored[GallerySettingKeys.showAllPhotosFromAlbums] ?: false
+            // Do not restore the expensive all-photos subpage after process death.
+            // Keep the primary tab usable even when a previous full-library build was interrupted.
+            showAllPhotosFromAlbums = false
             routeRestored = true
         }
     }
@@ -513,7 +515,8 @@ private fun GalleryApp() {
             if (albumPath == null) stored.remove(GallerySettingKeys.activeAlbumPath)
             else stored[GallerySettingKeys.activeAlbumPath] = albumPath!!
             stored[GallerySettingKeys.activeSpecial] = special.name
-            stored[GallerySettingKeys.showAllPhotosFromAlbums] = showAllPhotosFromAlbums
+            // This route is transient; restoring it can hide the tab bar after a slow or interrupted load.
+            stored.remove(GallerySettingKeys.showAllPhotosFromAlbums)
         }
     }
     fun refresh() {
@@ -908,7 +911,9 @@ private fun GalleryApp() {
                         albumPath = null
                         albumOpenedFromAllPhotos = false
                         special = chosen
-                        showAllPhotosFromAlbums = chosen == SpecialAlbum.ALL
+                        // All photos is the primary tab, so keep navigation available while it loads.
+                        showAllPhotosFromAlbums = false
+                        if (chosen == SpecialAlbum.ALL) tab = 0
                     },
                     grid = albumGrid, onGrid = { albumGrid = it; scope.launch { context.gallerySettings.edit { p -> p[GallerySettingKeys.albumGrid] = it } } },
                     listMode = albumListMode, onListMode = { albumListMode = it; scope.launch { context.gallerySettings.edit { p -> p[GallerySettingKeys.albumList] = it } } },
@@ -2090,6 +2095,14 @@ private fun formatDuration(ms: Long): String {
     return "%d:%02d".format(sec / 60, sec % 60)
 }
 
+private typealias AlbumListEntry = Triple<String, String, List<MediaEntry>>
+
+private data class AlbumPageIndex(
+    val albums: List<AlbumListEntry> = emptyList(),
+    val pinned: List<AlbumListEntry> = emptyList(),
+    val normal: List<AlbumListEntry> = emptyList()
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AlbumsPage(
@@ -2282,24 +2295,46 @@ private fun AlbumsPage(
             }
         }
     }
-    val albums = remember(media, aliases) {
-        media.groupBy { it.relativePath }.map { (path, entries) ->
-            Triple(path, aliases[path] ?: path.trimEnd('/').substringAfterLast('/').ifBlank { "根目录" }, entries)
+    var albumPageIndex by remember { mutableStateOf(AlbumPageIndex()) }
+    var albumIndexLoading by remember { mutableStateOf(false) }
+    LaunchedEffect(media, aliases, search, sort, manualOrder, pinned) {
+        val mediaSnapshot = media
+        val aliasesSnapshot = aliases
+        val searchSnapshot = search
+        val sortSnapshot = sort
+        val manualOrderSnapshot = manualOrder
+        val pinnedSnapshot = pinned
+        albumIndexLoading = true
+        albumPageIndex = withContext(Dispatchers.Default) {
+            val allAlbums = mediaSnapshot.groupBy { it.relativePath }.map { (path, entries) ->
+                Triple(path, aliasesSnapshot[path] ?: path.trimEnd('/').substringAfterLast('/').ifBlank { "根目录" }, entries)
+            }
+            val filteredAlbums = allAlbums.filter { album ->
+                album.first.contains(searchSnapshot, true) ||
+                    album.second.contains(searchSnapshot, true) ||
+                    album.third.any { item -> item.name.contains(searchSnapshot, true) }
+            }
+            val orderedAlbums = when (sortSnapshot) {
+                "count_desc" -> filteredAlbums.sortedByDescending { it.third.size }
+                "count_asc" -> filteredAlbums.sortedBy { it.third.size }
+                "name_asc" -> filteredAlbums.sortedBy { it.second.lowercase(Locale.ROOT) }
+                "name_desc" -> filteredAlbums.sortedByDescending { it.second.lowercase(Locale.ROOT) }
+                else -> {
+                    val ranks = manualOrderSnapshot.withIndex().associate { it.value to it.index }
+                    filteredAlbums.sortedBy { ranks[it.first] ?: Int.MAX_VALUE }
+                }
+            }
+            AlbumPageIndex(
+                albums = allAlbums,
+                pinned = orderedAlbums.filter { it.first in pinnedSnapshot },
+                normal = orderedAlbums.filterNot { it.first in pinnedSnapshot }
+            )
         }
+        albumIndexLoading = false
     }
-    val filtered = albums.filter { it.first.contains(search, true) || it.second.contains(search, true) || it.third.any { item -> item.name.contains(search, true) } }
-    val ordered = when (sort) {
-        "count_desc" -> filtered.sortedByDescending { it.third.size }
-        "count_asc" -> filtered.sortedBy { it.third.size }
-        "name_asc" -> filtered.sortedBy { it.second.lowercase(Locale.ROOT) }
-        "name_desc" -> filtered.sortedByDescending { it.second.lowercase(Locale.ROOT) }
-        else -> {
-            val ranks = manualOrder.withIndex().associate { it.value to it.index }
-            filtered.sortedBy { ranks[it.first] ?: Int.MAX_VALUE }
-        }
-    }
-    val top = ordered.filter { pinned.contains(it.first) }
-    val normal = ordered.filterNot { pinned.contains(it.first) }
+    val albums = albumPageIndex.albums
+    val top = albumPageIndex.pinned
+    val normal = albumPageIndex.normal
     Column(modifier.fillMaxSize()) {
         OutlinedTextField(search, onSearch, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), placeholder = { Text("搜索相册、文件夹或文件名") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, shape = RoundedCornerShape(28.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2310,6 +2345,16 @@ private fun AlbumsPage(
             IconButton(onClick = { onListMode(!listMode) }) { Icon(if (listMode) Icons.Default.GridView else Icons.Default.ViewList, "切换布局") }
         }
         LazyColumn(contentPadding = PaddingValues(bottom = 18.dp)) {
+            if (albumIndexLoading && media.isNotEmpty()) {
+                item(key = "album_index_loading") {
+                    Box(
+                        Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(24.dp))
+                    }
+                }
+            }
             if (filteredCustomFolders.isNotEmpty()) {
                 item { Text("自建文件夹", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp), fontWeight = FontWeight.SemiBold) }
                 items(filteredCustomFolders, key = { "custom_" + it.documentUri }) { folder ->

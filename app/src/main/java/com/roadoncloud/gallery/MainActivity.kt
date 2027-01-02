@@ -839,10 +839,19 @@ private fun GalleryApp() {
 
     if (showMoveDialog) {
         val selectedEntries = media.filter { selected.contains(it.uri) && !isProtectedPath(it.relativePath, protectedPaths) }
+        val folderCounts = remember(media, protectedPaths) {
+            media.asSequence()
+                .filter { it.relativePath.isNotBlank() && !isProtectedPath(it.relativePath, protectedPaths) }
+                .groupingBy { it.relativePath }
+                .eachCount()
+        }
         MoveTargetDialog(
-            folders = media.map { it.relativePath }.filter { it.isNotBlank() && !isProtectedPath(it, protectedPaths) }.distinct().sorted(),
+            folders = folderCounts.keys.sorted(),
+            folderCounts = folderCounts,
+            albumAliases = albumAliases,
             recentFolders = recentMoveTargets.filterNot { isProtectedPath(it, protectedPaths) },
             protectedPaths = protectedPaths,
+            darkTheme = dark,
             busy = moveBusy,
             message = moveMessage,
             progress = moveProgress,
@@ -961,8 +970,11 @@ private fun GalleryApp() {
 @Composable
 private fun MoveTargetDialog(
     folders: List<String>,
+    folderCounts: Map<String, Int>,
+    albumAliases: Map<String, String>,
     recentFolders: List<String>,
     protectedPaths: Set<String>,
+    darkTheme: Boolean,
     busy: Boolean,
     message: String,
     progress: Float,
@@ -971,81 +983,411 @@ private fun MoveTargetDialog(
     onMove: (String) -> Unit
 ) {
     var searchText by remember { mutableStateOf("") }
-    var targetPath by remember(recentFolders, protectedPaths) { mutableStateOf(recentFolders.firstOrNull { !isProtectedPath(it, protectedPaths) }.orEmpty()) }
-    val filtered = remember(folders, searchText, protectedPaths) {
-        folders.filter { !isProtectedPath(it, protectedPaths) && it.contains(searchText.trim(), ignoreCase = true) }
+    var targetPath by remember(recentFolders, protectedPaths) {
+        mutableStateOf(recentFolders.firstOrNull { !isProtectedPath(it, protectedPaths) }.orEmpty())
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("选择移动目标") },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = searchText,
-                    onValueChange = { searchText = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    placeholder = { Text("搜索已有文件夹") },
-                    leadingIcon = { Icon(Icons.Default.Search, null) }
+    var filterMode by remember { mutableStateOf("recent") } // "recent" or "all"
+    var sortByName by remember { mutableStateOf(true) }
+    var showOverflow by remember { mutableStateOf(false) }
+    var showCustomPathInput by remember { mutableStateOf(false) }
+
+    val availableRecentFolders = remember(recentFolders, protectedPaths) {
+        recentFolders.filterNot { isProtectedPath(it, protectedPaths) }
+    }
+    val filteredRecent = remember(availableRecentFolders, searchText, albumAliases) {
+        val query = searchText.trim()
+        if (query.isBlank()) availableRecentFolders
+        else availableRecentFolders.filter { path ->
+            path.contains(query, ignoreCase = true) ||
+                albumDisplayName(path, albumAliases).contains(query, ignoreCase = true)
+        }
+    }
+    val filteredFolders = remember(folders, searchText, protectedPaths, sortByName, folderCounts, albumAliases) {
+        val query = searchText.trim()
+        val matching = folders.filter { path ->
+            !isProtectedPath(path, protectedPaths) && (
+                query.isBlank() ||
+                    path.contains(query, ignoreCase = true) ||
+                    albumDisplayName(path, albumAliases).contains(query, ignoreCase = true)
                 )
-                val availableRecentFolders = recentFolders.filterNot { isProtectedPath(it, protectedPaths) }
-                if (availableRecentFolders.isNotEmpty()) {
-                    Text("最近使用", Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium)
-                    availableRecentFolders.forEach { folder ->
-                        TextButton(
-                            onClick = { targetPath = folder },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Icon(Icons.Default.History, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(folder, maxLines = 1)
+        }
+        if (sortByName) {
+            matching.sortedBy { albumDisplayName(it, albumAliases).lowercase(Locale.ROOT) }
+        } else {
+            matching.sortedByDescending { folderCounts[it] ?: 0 }
+        }
+    }
+
+    val bg = if (darkTheme) Color.Black else Color.White
+    val cardBg = if (darkTheme) Color(0xFF1A1A1A) else Color(0xFFF3F4F6)
+    val fg = if (darkTheme) Color.White else Color(0xFF1A1A1A)
+    val subFg = if (darkTheme) Color(0xFFA0A0A0) else Color(0xFF6B7280)
+    val dividerColor = if (darkTheme) Color(0xFF262626) else Color(0xFFEEEEEE)
+    val amberFolder = Color(0xFFD69E2E)
+    val activeChipBg = if (darkTheme) Color(0xFF1E3A2F) else Color(0xFFD8F5E3)
+    val activeChipFg = if (darkTheme) Color(0xFF8BE0B0) else Color(0xFF1B7A43)
+    val inactiveChipBg = if (darkTheme) Color(0xFF1F1F1F) else Color(0xFFEDEDED)
+    val accent = if (darkTheme) Color(0xFF9CCDB8) else Color(0xFF315F50)
+
+    val canMove = !busy && targetPath.isNotBlank() && targetPath.split('/').none { it == ".." || it == "." }
+
+    Dialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(Modifier.fillMaxSize(), color = bg) {
+            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                // Top bar: ← 选择目标相册   ⋮
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { if (!busy) onDismiss() }, enabled = !busy) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "返回", tint = fg)
+                    }
+                    Text(
+                        "选择目标相册",
+                        Modifier.weight(1f).padding(start = 4.dp),
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Box {
+                        IconButton(onClick = { showOverflow = true }, enabled = !busy) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "更多选项", tint = fg)
+                        }
+                        DropdownMenu(expanded = showOverflow, onDismissRequest = { showOverflow = false }) {
+                            DropdownMenuItem(
+                                text = { Text(if (sortByName) "改为按数量排序" else "改为按名称排序") },
+                                leadingIcon = { Icon(Icons.Default.Sort, null) },
+                                onClick = {
+                                    sortByName = !sortByName
+                                    showOverflow = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (showCustomPathInput) "隐藏自定义路径" else "新建 / 输入自定义路径") },
+                                leadingIcon = { Icon(Icons.Default.CreateNewFolder, null) },
+                                onClick = {
+                                    showCustomPathInput = !showCustomPathInput
+                                    showOverflow = false
+                                }
+                            )
                         }
                     }
                 }
-                Text("已有文件夹", Modifier.padding(top = 8.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium)
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 190.dp)) {
-                    items(filtered, key = { it }) { folder ->
-                        TextButton(
-                            onClick = { targetPath = folder },
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Icon(if (targetPath == folder) Icons.Default.RadioButtonChecked else Icons.Default.Folder, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(folder, maxLines = 1)
+
+                // Scrollable body
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    // Rounded pill search bar
+                    item(key = "move_search") {
+                        TextField(
+                            value = searchText,
+                            onValueChange = { searchText = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp)),
+                            singleLine = true,
+                            placeholder = { Text("搜索文件夹名称", color = subFg) },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = subFg) },
+                            trailingIcon = {
+                                if (searchText.isNotEmpty()) {
+                                    IconButton(onClick = { searchText = "" }) {
+                                        Icon(Icons.Default.Close, contentDescription = "清除", tint = subFg)
+                                    }
+                                }
+                            },
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = cardBg,
+                                unfocusedContainerColor = cardBg,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                                disabledIndicatorColor = Color.Transparent,
+                                focusedTextColor = fg,
+                                unfocusedTextColor = fg
+                            )
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
+
+                    // Filter chips: 最近使用 / 浏览全部
+                    item(key = "move_chips") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (filterMode == "recent") activeChipBg else inactiveChipBg,
+                                modifier = Modifier.clip(CircleShape).clickable { filterMode = "recent" }
+                            ) {
+                                Text(
+                                    "最近使用",
+                                    Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                    color = if (filterMode == "recent") activeChipFg else fg,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = if (filterMode == "all") activeChipBg else inactiveChipBg,
+                                modifier = Modifier.clip(CircleShape).clickable { filterMode = "all" }
+                            ) {
+                                Text(
+                                    "浏览全部",
+                                    Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                    color = if (filterMode == "all") activeChipFg else fg,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                    }
+
+                    // Optional custom target path input
+                    if (showCustomPathInput) {
+                        item(key = "move_custom_path") {
+                            OutlinedTextField(
+                                value = targetPath,
+                                onValueChange = { targetPath = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                label = { Text("自定义目标路径（可新建）") },
+                                placeholder = { Text("例如 Pictures/旅行") },
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            Spacer(Modifier.height(16.dp))
                         }
                     }
-                    if (filtered.isEmpty()) item {
-                        Text("没有匹配的文件夹", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                    // Recent folders 2-column card grid
+                    if (filterMode == "recent" && filteredRecent.isNotEmpty()) {
+                        item(key = "move_recent_header") {
+                            Text(
+                                "最近移动到",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fg,
+                                modifier = Modifier.padding(bottom = 10.dp)
+                            )
+                        }
+                        val recentRows = filteredRecent.take(4).chunked(2)
+                        items(recentRows.size, key = { "recent_row_$it" }) { rowIdx ->
+                            val row = recentRows[rowIdx]
+                            Row(
+                                Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                row.forEach { folder ->
+                                    val isSelected = targetPath.trim().trim('/') == folder.trim().trim('/')
+                                    val cleanPath = folder.trimEnd('/')
+                                    val displayName = albumDisplayName(folder, albumAliases)
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .border(
+                                                width = if (isSelected) 1.5.dp else 0.dp,
+                                                color = if (isSelected) accent else Color.Transparent,
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                            .clickable { targetPath = folder },
+                                        color = cardBg,
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        Column(Modifier.padding(14.dp)) {
+                                            Icon(
+                                                Icons.Default.Folder,
+                                                contentDescription = null,
+                                                tint = amberFolder,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                            Spacer(Modifier.height(8.dp))
+                                            Text(
+                                                displayName,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = fg,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                cleanPath,
+                                                fontSize = 12.sp,
+                                                color = subFg,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                if (row.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                        item(key = "move_recent_spacer") {
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+
+                    // All folders header with sort toggle
+                    item(key = "move_all_header") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "所有文件夹",
+                                Modifier.weight(1f),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fg
+                            )
+                            Text(
+                                if (sortByName) "按名称排序" else "按数量排序",
+                                fontSize = 12.sp,
+                                color = subFg,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { sortByName = !sortByName }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    items(filteredFolders, key = { "folder_$it" }) { folder ->
+                        val isSelected = targetPath.trim().trim('/') == folder.trim().trim('/')
+                        val cleanPath = folder.trimEnd('/')
+                        val displayName = albumDisplayName(folder, albumAliases)
+                        val count = folderCounts[folder] ?: 0
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) activeChipBg.copy(alpha = 0.45f) else Color.Transparent)
+                                    .clickable { targetPath = folder }
+                                    .padding(horizontal = 4.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Folder,
+                                    contentDescription = null,
+                                    tint = amberFolder,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                    Text(
+                                        displayName,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        "$cleanPath · ${String.format(Locale.getDefault(), "%,d", count)} 项",
+                                        fontSize = 12.sp,
+                                        color = subFg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    if (isSelected) Icons.Default.Check else Icons.Default.ChevronRight,
+                                    contentDescription = null,
+                                    tint = if (isSelected) accent else subFg,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                        }
+                    }
+
+                    if (filteredFolders.isEmpty()) {
+                        item(key = "move_empty") {
+                            Column(
+                                Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text("没有匹配的文件夹", color = subFg, fontSize = 14.sp)
+                                val trimmedQuery = searchText.trim().trim('/')
+                                if (trimmedQuery.isNotBlank() && trimmedQuery.split('/').none { it == ".." || it == "." }) {
+                                    Spacer(Modifier.height(10.dp))
+                                    TextButton(onClick = {
+                                        targetPath = if (trimmedQuery.contains('/')) "$trimmedQuery/" else "Pictures/$trimmedQuery/"
+                                        showCustomPathInput = true
+                                    }) {
+                                        Icon(Icons.Default.CreateNewFolder, null, Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("设为新目标：Pictures/$trimmedQuery/")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                Text("目标路径（可输入新文件夹路径）", Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium)
-                OutlinedTextField(
-                    value = targetPath,
-                    onValueChange = { targetPath = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    placeholder = { Text("例如 Pictures/旅行") }
-                )
-                if (message.isNotBlank()) {
-                    Text(message, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
-                }
-                if (busy) {
-                    LinearProgressIndicator(progress = progress.coerceIn(0f, 1f), modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
-                    Text(progressText.ifBlank { "正在逐项移动，请勿关闭应用。" }, style = MaterialTheme.typography.bodySmall)
+
+                // Fixed bottom action bar
+                Surface(
+                    color = bg,
+                    shadowElevation = 6.dp
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        if (message.isNotBlank()) {
+                            Text(
+                                message,
+                                fontSize = 12.sp,
+                                color = subFg,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                        }
+                        if (busy) {
+                            LinearProgressIndicator(
+                                progress = { progress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                            )
+                            Text(
+                                progressText.ifBlank { "正在移动，请勿关闭应用…" },
+                                fontSize = 12.sp,
+                                color = subFg,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                        } else if (targetPath.isNotBlank()) {
+                            Text(
+                                "将移动到：${targetPath.trimEnd('/')}",
+                                fontSize = 12.sp,
+                                color = subFg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                        }
+                        Button(
+                            onClick = { onMove(targetPath) },
+                            enabled = canMove,
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            shape = CircleShape
+                        ) {
+                            Text(if (busy) "正在移动…" else "移动到此处", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onMove(targetPath) },
-                enabled = !busy && targetPath.isNotBlank() && targetPath.split('/').none { it == ".." || it == "." }
-            ) { Text(if (busy) "正在移动" else "开始移动") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
         }
-    )
+    }
 }
 
 private fun toggle(old: Set<Uri>, uri: Uri): Set<Uri> = if (old.contains(uri)) old - uri else old + uri

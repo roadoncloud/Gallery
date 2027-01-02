@@ -2,7 +2,7 @@ name: Build Gallery APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, fix/k50-gallery-navigation]
   workflow_dispatch:
     inputs:
       build_apk:

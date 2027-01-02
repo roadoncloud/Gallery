@@ -2097,7 +2097,7 @@ private fun formatDuration(ms: Long): String {
 
 private typealias AlbumListEntry = Triple<String, String, List<MediaEntry>>
 
-private data class AlbumPageIndex(
+private class AlbumPageIndex(
     val albums: List<AlbumListEntry> = emptyList(),
     val pinned: List<AlbumListEntry> = emptyList(),
     val normal: List<AlbumListEntry> = emptyList()

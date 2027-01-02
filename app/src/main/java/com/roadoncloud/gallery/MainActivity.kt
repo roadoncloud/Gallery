@@ -545,6 +545,8 @@ private fun GalleryApp() {
                         }.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
                     }
                     media = cachedSnapshot
+                    timelineCache.clear()
+                    albumIndexCache.clear()
                     mediaRevision++
                     hasLoadedMedia = true
                 }
@@ -558,6 +560,8 @@ private fun GalleryApp() {
                     scanMedia(context, cachedByUri = cachedByUri)
                 }
                 media = mainResult.entries
+                timelineCache.clear()
+                albumIndexCache.clear()
                 mediaRevision++
                 hasLoadedMedia = true
 
@@ -1463,7 +1467,7 @@ private fun Timeline(
 
     var timelineData by remember(key) { mutableStateOf(TimelineData()) }
     val timelineCacheKey = remember(mediaRevision, key, level, columns, showSourceAlbum, albumAliases, nowMs) {
-        "${mediaRevision}|${key}|${level.name}|${columns}|${showSourceAlbum}|${albumAliases.hashCode()}|${nowMs}"
+        "${mediaRevision}|${key}|${level.name}|${columns}|${showSourceAlbum}|${albumAliases.hashCode()}|${dayKey(nowMs)}"
     }
     LaunchedEffect(timelineCacheKey) {
         val cached = timelineCache[timelineCacheKey]

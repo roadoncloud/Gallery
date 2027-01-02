@@ -447,6 +447,7 @@ private fun GalleryApp() {
     val scope = rememberCoroutineScope()
     val pageStateHolder = rememberSaveableStateHolder()
     val timelineCache = remember { LinkedHashMap<String, TimelineData>(8, 0.75f, true) }
+    val albumIndexCache = remember { LinkedHashMap<String, AlbumPageIndex>(4, 0.75f, true) }
     var mediaRevision by remember { mutableLongStateOf(0L) }
     val galleryDatabase = remember { GalleryDatabase.get(context) }
     val mediaIndexDao = remember { galleryDatabase.mediaIndexDao() }
@@ -958,7 +959,9 @@ private fun GalleryApp() {
                                 prefs[GallerySettingKeys.recentMoveTargets] = recentMoveTargets.joinToString("\n")
                             }
                         }
-                    }
+                    },
+                    albumIndexCache = albumIndexCache,
+                    mediaRevision = mediaRevision
                 )
             }
             }
@@ -2143,7 +2146,8 @@ private fun AlbumsPage(
     listMode: Boolean, onListMode: (Boolean) -> Unit, sort: String, onSort: (String) -> Unit,
     onTheme: (String) -> Unit,
     protectedPaths: Set<String>, onProtectionChange: (String, Boolean) -> Unit,
-    onFolderChanged: () -> Unit, onFolderRenamed: (String, String) -> Unit
+    onFolderChanged: () -> Unit, onFolderRenamed: (String, String) -> Unit,
+    albumIndexCache: MutableMap<String, AlbumPageIndex>, mediaRevision: Long
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2326,42 +2330,54 @@ private fun AlbumsPage(
             }
         }
     }
-    var albumPageIndex by remember { mutableStateOf(AlbumPageIndex()) }
+    val albumIndexCacheKey = remember(mediaRevision, aliases, search, sort, manualOrder, pinned) {
+        val aliasKey = aliases.entries.sortedBy { it.key }.joinToString("\u0001") { "${it.key}\u0000${it.value}" }
+        "${mediaRevision}|${search}|${sort}|${aliasKey}|${manualOrder.joinToString("\u0001")}|${pinned.sorted().joinToString("\u0001")}"
+    }
+    var albumPageIndex by remember(albumIndexCacheKey) {
+        mutableStateOf(albumIndexCache[albumIndexCacheKey] ?: AlbumPageIndex())
+    }
     var albumIndexLoading by remember { mutableStateOf(false) }
-    LaunchedEffect(media, aliases, search, sort, manualOrder, pinned) {
-        val mediaSnapshot = media
-        val aliasesSnapshot = aliases
-        val searchSnapshot = search
-        val sortSnapshot = sort
-        val manualOrderSnapshot = manualOrder
-        val pinnedSnapshot = pinned
-        albumIndexLoading = true
-        albumPageIndex = withContext(Dispatchers.Default) {
-            val allAlbums = mediaSnapshot.groupBy { it.relativePath }.map { (path, entries) ->
-                Triple(path, aliasesSnapshot[path] ?: path.trimEnd('/').substringAfterLast('/').ifBlank { "根目录" }, entries)
-            }
-            val filteredAlbums = allAlbums.filter { album ->
-                album.first.contains(searchSnapshot, true) ||
-                    album.second.contains(searchSnapshot, true) ||
-                    album.third.any { item -> item.name.contains(searchSnapshot, true) }
-            }
-            val orderedAlbums = when (sortSnapshot) {
-                "count_desc" -> filteredAlbums.sortedByDescending { it.third.size }
-                "count_asc" -> filteredAlbums.sortedBy { it.third.size }
-                "name_asc" -> filteredAlbums.sortedBy { it.second.lowercase(Locale.ROOT) }
-                "name_desc" -> filteredAlbums.sortedByDescending { it.second.lowercase(Locale.ROOT) }
-                else -> {
-                    val ranks = manualOrderSnapshot.withIndex().associate { it.value to it.index }
-                    filteredAlbums.sortedBy { ranks[it.first] ?: Int.MAX_VALUE }
+    LaunchedEffect(albumIndexCacheKey) {
+        val cached = albumIndexCache[albumIndexCacheKey]
+        if (cached != null) {
+            albumPageIndex = cached
+            albumIndexLoading = false
+        } else {
+            albumIndexLoading = true
+            val result = withContext(Dispatchers.Default) {
+                val allAlbums = media.groupBy { it.relativePath }.map { (path, entries) ->
+                    Triple(path, aliases[path] ?: path.trimEnd('/').substringAfterLast('/').ifBlank { "根目录" }, entries)
                 }
+                val filteredAlbums = allAlbums.filter { album ->
+                    album.first.contains(search, true) ||
+                        album.second.contains(search, true) ||
+                        album.third.any { item -> item.name.contains(search, true) }
+                }
+                val orderedAlbums = when (sort) {
+                    "count_desc" -> filteredAlbums.sortedByDescending { it.third.size }
+                    "count_asc" -> filteredAlbums.sortedBy { it.third.size }
+                    "name_asc" -> filteredAlbums.sortedBy { it.second.lowercase(Locale.ROOT) }
+                    "name_desc" -> filteredAlbums.sortedByDescending { it.second.lowercase(Locale.ROOT) }
+                    else -> {
+                        val ranks = manualOrder.withIndex().associate { it.value to it.index }
+                        filteredAlbums.sortedBy { ranks[it.first] ?: Int.MAX_VALUE }
+                    }
+                }
+                AlbumPageIndex(
+                    albums = allAlbums,
+                    pinned = orderedAlbums.filter { it.first in pinned },
+                    normal = orderedAlbums.filterNot { it.first in pinned }
+                )
             }
-            AlbumPageIndex(
-                albums = allAlbums,
-                pinned = orderedAlbums.filter { it.first in pinnedSnapshot },
-                normal = orderedAlbums.filterNot { it.first in pinnedSnapshot }
-            )
+            albumIndexCache[albumIndexCacheKey] = result
+            while (albumIndexCache.size > 3) {
+                val oldestKey = albumIndexCache.keys.firstOrNull() ?: break
+                albumIndexCache.remove(oldestKey)
+            }
+            albumPageIndex = result
+            albumIndexLoading = false
         }
-        albumIndexLoading = false
     }
     val albums = albumPageIndex.albums
     val top = albumPageIndex.pinned

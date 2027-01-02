@@ -164,10 +164,8 @@ private fun hasFullMediaAccess(context: Context): Boolean = if (Build.VERSION.SD
 }
 
 private fun captureTime(context: Context, uri: Uri, taken: Long, modified: Long, video: Boolean): Long {
-    // MediaStore DATE_TAKEN is normally populated from the image metadata.
-    // Use it first to avoid opening every original file during a cold-start scan.
-    if (taken > 0L) return taken
-    // Only fall back to EXIF when MediaStore has no capture timestamp.
+    // The capture-time priority is intentional: embedded original EXIF first,
+    // then MediaStore DATE_TAKEN, and finally the file modification timestamp.
     if (!video) {
         try {
             context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -179,6 +177,7 @@ private fun captureTime(context: Context, uri: Uri, taken: Long, modified: Long,
             }
         } catch (_: Exception) { }
     }
+    if (taken > 0L) return taken
     return if (modified > 0L) modified * 1000L else 0L
 }
 
@@ -353,92 +352,6 @@ private sealed interface TimelineItem {
     ) : TimelineItem
 }
 
-private data class TimelineData(
-    val items: List<TimelineItem> = emptyList(),
-    val headerIndices: List<Pair<Int, String>> = emptyList(),
-    val orderedUris: List<Uri> = emptyList(),
-    val uriOrderIndex: Map<Uri, Int> = emptyMap()
-)
-
-private fun buildTimelineData(
-    media: List<MediaEntry>,
-    level: TimelineLevel,
-    columns: Int,
-    showSourceAlbum: Boolean,
-    albumAliases: Map<String, String>,
-    nowMs: Long
-): TimelineData {
-    val result = mutableListOf<TimelineItem>()
-    if (media.isNotEmpty()) {
-        when (level) {
-            TimelineLevel.DAY -> {
-                val runs = mutableListOf<Triple<String, String, MutableList<MediaEntry>>>()
-                for (entry in media) {
-                    val day = dayKey(entry.time)
-                    val path = entry.relativePath
-                    val last = runs.lastOrNull()
-                    if (last != null && last.first == day && last.second == path) {
-                        last.third += entry
-                    } else {
-                        runs += Triple(day, path, mutableListOf(entry))
-                    }
-                }
-                runs.forEachIndexed { runIdx, (day, path, entries) ->
-                    val newestTime = entries.maxOfOrNull { it.time } ?: 0L
-                    val label = if (path.isNotBlank()) albumDisplayName(path, albumAliases) else null
-                    result += TimelineItem.Header(
-                        key = "h_${day}_${path}_$runIdx",
-                        title = formatGroupTime(newestTime, nowMs),
-                        countLabel = formatGroupCount(entries),
-                        entries = entries,
-                        folderPath = if (showSourceAlbum && path.isNotBlank()) path else null,
-                        folderLabel = if (showSourceAlbum) label else null,
-                        railLabel = prettyDay(day)
-                    )
-                    entries.chunked(columns).forEach { row ->
-                        result += TimelineItem.PhotoRow(key = "r_${runIdx}_${row.first().uri}", items = row)
-                    }
-                }
-            }
-            TimelineLevel.MONTH -> {
-                val grouped = media.groupBy { monthKey(it.time) }.toSortedMap(compareByDescending { it })
-                grouped.forEach { (period, entries) ->
-                    val title = period.replace("-", "年") + "月"
-                    result += TimelineItem.Header(
-                        key = "hm_$period", title = title, countLabel = formatGroupCount(entries),
-                        entries = entries, folderPath = null, folderLabel = null, railLabel = title
-                    )
-                    entries.chunked(columns).forEach { row ->
-                        result += TimelineItem.PhotoRow(key = "rm_${period}_${row.first().uri}", items = row)
-                    }
-                }
-            }
-            TimelineLevel.YEAR -> {
-                val grouped = media.groupBy { yearKey(it.time) }.toSortedMap(compareByDescending { it })
-                grouped.forEach { (period, entries) ->
-                    val title = "${period}年"
-                    result += TimelineItem.Header(
-                        key = "hy_$period", title = title, countLabel = formatGroupCount(entries),
-                        entries = entries, folderPath = null, folderLabel = null, railLabel = title
-                    )
-                    entries.chunked(columns).forEach { row ->
-                        result += TimelineItem.PhotoRow(key = "ry_${period}_${row.first().uri}", items = row)
-                    }
-                }
-            }
-        }
-    }
-    val headers = result.mapIndexedNotNull { index, item ->
-        if (item is TimelineItem.Header) index to item.railLabel else null
-    }
-    val uris = buildList {
-        result.forEach { item -> if (item is TimelineItem.PhotoRow) item.items.forEach { add(it.uri) } }
-    }
-    val uriIndex = HashMap<Uri, Int>(uris.size)
-    uris.forEachIndexed { index, uri -> uriIndex[uri] = index }
-    return TimelineData(result, headers, uris, uriIndex)
-}
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryApp() {
@@ -522,70 +435,52 @@ private fun GalleryApp() {
         // Collapse bursts into one scan instead of launching several full EXIF passes.
         refreshJob?.cancel()
         refreshJob = scope.launch {
-            try {
-                val isColdStart = !hasLoadedMedia && media.isEmpty()
-                // On cold start, publish the last Room snapshot before querying MediaStore.
-                val cached = withContext(Dispatchers.IO) { mediaIndexDao.getAll() }
-                if (media.isEmpty() && cached.isNotEmpty() && hasFullMediaAccess(context)) {
-                    val cachedSnapshot = withContext(Dispatchers.Default) {
-                        cached.map { row ->
-                            val path = row.relativePath
-                            MediaEntry(
-                                Uri.parse(row.uri), row.name, path, path + row.name, row.time,
-                                row.video, row.gif, row.size, row.duration, row.width, row.height, row.mime, row.dateModified
-                            )
-                        }.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
-                    }
-                    media = cachedSnapshot
-                    hasLoadedMedia = true
+            val isColdStart = !hasLoadedMedia && media.isEmpty()
+            // On cold start, read the cached Room snapshot immediately so photos appear right away.
+            val cached = withContext(Dispatchers.IO) { mediaIndexDao.getAll() }
+            if (media.isEmpty() && cached.isNotEmpty() && hasFullMediaAccess(context)) {
+                media = cached.map { row ->
+                    val path = row.relativePath
+                    MediaEntry(
+                        Uri.parse(row.uri), row.name, path, path + row.name, row.time,
+                        row.video, row.gif, row.size, row.duration, row.width, row.height, row.mime, row.dateModified
+                    )
+                }.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
+            }
+            if (!isColdStart) delay(120L)
+            val cachedByUri = cached.associateBy { it.uri }
+            val generation = withContext(Dispatchers.IO) { mediaIndexDao.maxGeneration() + 1L }
+            val result = withContext(Dispatchers.IO) {
+                scanMedia(context, cachedByUri = cachedByUri) to scanMedia(context, true)
+            }
+            media = result.first.entries
+            trash = result.second.entries
+            hasLoadedMedia = true
+            if (result.first.imagesComplete || result.first.videosComplete) withContext(Dispatchers.IO) {
+                // Mark existing rows in bounded batches so large libraries never exceed
+                // SQLite's bind-parameter limit. Only changed/new rows are rewritten.
+                result.first.entries.map { it.uri.toString() }.chunked(400).forEach { batch ->
+                    mediaIndexDao.markSeen(batch, generation)
                 }
-                if (!isColdStart) delay(120L)
-                val cachedByUri = withContext(Dispatchers.Default) { cached.associateBy { it.uri } }
-                val generation = withContext(Dispatchers.IO) { mediaIndexDao.maxGeneration() + 1L }
-
-                // Load and display the main library first. Trash is secondary and must
-                // not keep the main timeline showing its startup spinner.
-                val mainResult = withContext(Dispatchers.IO) {
-                    scanMedia(context, cachedByUri = cachedByUri)
+                val changedRows = result.first.entries.filter { entry ->
+                    val old = cachedByUri[entry.uri.toString()]
+                    old == null || old.name != entry.name || old.relativePath != entry.relativePath ||
+                        old.time != entry.time || old.video != entry.video || old.gif != entry.gif ||
+                        old.size != entry.size || old.duration != entry.duration ||
+                        old.width != entry.width || old.height != entry.height ||
+                        old.mime != entry.mime || old.dateModified != entry.dateModified
                 }
-                media = mainResult.entries
-                hasLoadedMedia = true
-
-                if (mainResult.imagesComplete || mainResult.videosComplete) withContext(Dispatchers.IO) {
-                    // Mark existing rows in bounded batches so large libraries never exceed
-                    // SQLite's bind-parameter limit. Only changed/new rows are rewritten.
-                    mainResult.entries.map { it.uri.toString() }.chunked(400).forEach { batch ->
-                        mediaIndexDao.markSeen(batch, generation)
-                    }
-                    val changedRows = mainResult.entries.filter { entry ->
-                        val old = cachedByUri[entry.uri.toString()]
-                        old == null || old.name != entry.name || old.relativePath != entry.relativePath ||
-                            old.time != entry.time || old.video != entry.video || old.gif != entry.gif ||
-                            old.size != entry.size || old.duration != entry.duration ||
-                            old.width != entry.width || old.height != entry.height ||
-                            old.mime != entry.mime || old.dateModified != entry.dateModified
-                    }
-                    if (changedRows.isNotEmpty()) {
-                        mediaIndexDao.insertAll(changedRows.map { entry ->
-                            MediaIndexEntity(
-                                entry.uri.toString(), entry.name, entry.relativePath, entry.time,
-                                entry.video, entry.gif, entry.size, entry.duration,
-                                entry.width, entry.height, entry.mime, entry.dateModified, generation
-                            )
-                        })
-                    }
-                    if (mainResult.imagesComplete) mediaIndexDao.deleteNotSeen(generation, false)
-                    if (mainResult.videosComplete) mediaIndexDao.deleteNotSeen(generation, true)
+                if (changedRows.isNotEmpty()) {
+                    mediaIndexDao.insertAll(changedRows.map { entry ->
+                        MediaIndexEntity(
+                            entry.uri.toString(), entry.name, entry.relativePath, entry.time,
+                            entry.video, entry.gif, entry.size, entry.duration,
+                            entry.width, entry.height, entry.mime, entry.dateModified, generation
+                        )
+                    })
                 }
-
-                // Refresh the trash list after the primary gallery is already usable.
-                val trashResult = withContext(Dispatchers.IO) { scanMedia(context, true) }
-                trash = trashResult.entries
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Never leave the UI in an endless loading state after a scan/database error.
-                hasLoadedMedia = true
+                if (result.first.imagesComplete) mediaIndexDao.deleteNotSeen(generation, false)
+                if (result.first.videosComplete) mediaIndexDao.deleteNotSeen(generation, true)
             }
         }
     }
@@ -1063,7 +958,6 @@ private fun GalleryApp() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MoveTargetDialog(
     folders: List<String>,
@@ -1077,300 +971,81 @@ private fun MoveTargetDialog(
     onMove: (String) -> Unit
 ) {
     var searchText by remember { mutableStateOf("") }
-    var targetPath by remember(recentFolders, protectedPaths) {
-        mutableStateOf(recentFolders.firstOrNull { !isProtectedPath(it, protectedPaths) }.orEmpty())
+    var targetPath by remember(recentFolders, protectedPaths) { mutableStateOf(recentFolders.firstOrNull { !isProtectedPath(it, protectedPaths) }.orEmpty()) }
+    val filtered = remember(folders, searchText, protectedPaths) {
+        folders.filter { !isProtectedPath(it, protectedPaths) && it.contains(searchText.trim(), ignoreCase = true) }
     }
-    var selectedTab by remember { mutableIntStateOf(if (recentFolders.isNotEmpty()) 0 else 1) }
-    var browsePath by remember { mutableStateOf("") }
-
-    val safeFolders = remember(folders, protectedPaths) {
-        folders.map { it.trim().trim('/') + "/" }
-            .filter { it != "/" && !isProtectedPath(it, protectedPaths) }
-            .distinct()
-            .sorted()
-    }
-    val safeRecent = remember(recentFolders, protectedPaths, safeFolders) {
-        recentFolders.map { it.trim().trim('/') + "/" }
-            .filter { it in safeFolders && !isProtectedPath(it, protectedPaths) }
-            .distinct()
-            .take(8)
-    }
-    val allDirectories = remember(safeFolders) {
-        safeFolders.flatMap { folder ->
-            val parts = folder.trim('/').split('/').filter { it.isNotBlank() }
-            parts.indices.map { index -> parts.take(index + 1).joinToString("/") + "/" }
-        }.distinct().sorted()
-    }
-    val visibleChildren = remember(allDirectories, browsePath) {
-        val prefix = browsePath.trim('/').let { if (it.isBlank()) "" else "$it/" }
-        allDirectories
-            .filter { it.startsWith(prefix) && it != prefix }
-            .mapNotNull { path ->
-                path.removePrefix(prefix).substringBefore('/').takeIf { it.isNotBlank() }
-            }
-            .distinct()
-            .sorted()
-    }
-    val searchResults = remember(safeFolders, searchText) {
-        if (searchText.isBlank()) emptyList()
-        else safeFolders.filter { it.contains(searchText.trim(), ignoreCase = true) }
-    }
-    val prefix = browsePath.trim('/').let { if (it.isBlank()) "" else "$it/" }
-
-    Dialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background,
-            shape = RoundedCornerShape(0.dp)
-        ) {
-            Column(
-                Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onDismiss, enabled = !busy) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text("选择目标相册", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                        Text("选择照片或视频要移动到的位置", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (busy) {
-                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                    }
-                }
-
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择移动目标") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = searchText,
                     onValueChange = { searchText = it },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    placeholder = { Text("搜索文件夹名称或路径") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (searchText.isNotBlank()) {
-                            IconButton(onClick = { searchText = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "清除搜索")
-                            }
-                        }
-                    }
+                    placeholder = { Text("搜索已有文件夹") },
+                    leadingIcon = { Icon(Icons.Default.Search, null) }
                 )
-
-                if (searchText.isBlank()) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        listOf("最近使用", "浏览全部").forEachIndexed { index, label ->
-                            val active = selectedTab == index
-                            Box(
-                                Modifier.weight(1f)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
-                                    .clickable {
-                                        selectedTab = index
-                                        if (index == 1) browsePath = ""
-                                    }
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
-                                )
-                            }
-                        }
-                    }
-                }
-
-                when {
-                    searchText.isNotBlank() -> {
-                        Text(
-                            "搜索结果 · ${searchResults.size}",
-                            Modifier.padding(start = 20.dp, top = 4.dp, bottom = 8.dp),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
-                            items(searchResults, key = { "search:$it" }) { folder ->
-                                MoveFolderRow(
-                                    folder = folder,
-                                    selected = targetPath == folder,
-                                    subtitle = folder.removeSuffix("/").substringBeforeLast("/", "内部存储"),
-                                    onClick = { targetPath = folder }
-                                )
-                            }
-                            if (searchResults.isEmpty()) item {
-                                Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                    Text("没有找到匹配的文件夹", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
-                    selectedTab == 0 -> {
-                        if (safeRecent.isEmpty()) {
-                            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(Icons.Default.History, null, Modifier.size(42.dp), tint = MaterialTheme.colorScheme.outline)
-                                    Spacer(Modifier.height(10.dp))
-                                    Text("还没有最近使用的文件夹", style = MaterialTheme.typography.titleSmall)
-                                    Text("移动照片后，常用目标会显示在这里", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    TextButton(onClick = { selectedTab = 1 }) { Text("浏览全部文件夹") }
-                                }
-                            }
-                        } else {
-                            Text(
-                                "最近移动到",
-                                Modifier.padding(start = 20.dp, top = 4.dp, bottom = 8.dp),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            LazyColumn(
-                                Modifier.weight(1f),
-                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(safeRecent, key = { "recent:$it" }) { folder ->
-                                    val active = targetPath == folder
-                                    Surface(
-                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { targetPath = folder },
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                        tonalElevation = if (active) 1.dp else 0.dp
-                                    ) {
-                                        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-                                            Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                                                Text(folder.trimEnd('/').substringAfterLast('/').ifBlank { "内部存储" }, fontWeight = FontWeight.SemiBold)
-                                                Text(folder, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                            if (active) Icon(Icons.Default.CheckCircle, "已选择", tint = MaterialTheme.colorScheme.primary)
-                                            else Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    else -> {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                val availableRecentFolders = recentFolders.filterNot { isProtectedPath(it, protectedPaths) }
+                if (availableRecentFolders.isNotEmpty()) {
+                    Text("最近使用", Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium)
+                    availableRecentFolders.forEach { folder ->
+                        TextButton(
+                            onClick = { targetPath = folder },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
                         ) {
-                            if (browsePath.isNotBlank()) {
-                                TextButton(onClick = {
-                                    browsePath = browsePath.trimEnd('/').substringBeforeLast('/', "").let { if (it.isBlank()) "" else "$it/" }
-                                }) {
-                                    Icon(Icons.Default.ArrowBack, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("上一级")
-                                }
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text("内部存储" + if (browsePath.isBlank()) "" else " / " + browsePath.trim('/').replace("/", " / "), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${visibleChildren.size} 个文件夹", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
-                            items(visibleChildren, key = { "child:$prefix$it" }) { name ->
-                                val childPath = prefix + name + "/"
-                                val hasChildren = allDirectories.any { it.startsWith(childPath) && it != childPath }
-                                val active = targetPath == childPath
-                                Row(
-                                    Modifier.fillMaxWidth().clickable {
-                                        targetPath = childPath
-                                        if (hasChildren) browsePath = childPath
-                                    }.padding(horizontal = 20.dp, vertical = 13.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-                                    Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                                        Text(name, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
-                                        Text(childPath, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    if (active) Icon(Icons.Default.CheckCircle, "已选择", tint = MaterialTheme.colorScheme.primary)
-                                    else if (hasChildren) Icon(Icons.Default.ChevronRight, "进入文件夹", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    else Icon(Icons.Default.RadioButtonUnchecked, null, tint = MaterialTheme.colorScheme.outline)
-                                }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                            }
-                            if (visibleChildren.isEmpty()) item {
-                                Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                    Text("当前层级没有子文件夹", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
+                            Icon(Icons.Default.History, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(folder, maxLines = 1)
                         }
                     }
                 }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Column(
-                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Text("目标位置", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedTextField(
-                        value = targetPath,
-                        onValueChange = { targetPath = it },
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        placeholder = { Text("例如 Pictures/旅行/") },
-                        textStyle = MaterialTheme.typography.bodyMedium
-                    )
-                    if (message.isNotBlank()) {
-                        Text(message, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Text("已有文件夹", Modifier.padding(top = 8.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium)
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 190.dp)) {
+                    items(filtered, key = { it }) { folder ->
+                        TextButton(
+                            onClick = { targetPath = folder },
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(if (targetPath == folder) Icons.Default.RadioButtonChecked else Icons.Default.Folder, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(folder, maxLines = 1)
+                        }
                     }
-                    if (busy) {
-                        LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                        Text(progressText.ifBlank { "正在移动，请勿关闭应用。" }, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (filtered.isEmpty()) item {
+                        Text("没有匹配的文件夹", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Button(
-                        onClick = { onMove(targetPath) },
-                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp).height(50.dp),
-                        enabled = !busy && targetPath.isNotBlank() && targetPath.split('/').none { it == ".." || it == "." },
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Icon(Icons.Default.DriveFileMove, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (busy) "正在移动…" else "移动到此文件夹")
-                    }
+                }
+                Text("目标路径（可输入新文件夹路径）", Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium)
+                OutlinedTextField(
+                    value = targetPath,
+                    onValueChange = { targetPath = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("例如 Pictures/旅行") }
+                )
+                if (message.isNotBlank()) {
+                    Text(message, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+                }
+                if (busy) {
+                    LinearProgressIndicator(progress = progress.coerceIn(0f, 1f), modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+                    Text(progressText.ifBlank { "正在逐项移动，请勿关闭应用。" }, style = MaterialTheme.typography.bodySmall)
                 }
             }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onMove(targetPath) },
+                enabled = !busy && targetPath.isNotBlank() && targetPath.split('/').none { it == ".." || it == "." }
+            ) { Text(if (busy) "正在移动" else "开始移动") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
         }
-    }
-}
-
-@Composable
-private fun MoveFolderRow(
-    folder: String,
-    selected: Boolean,
-    subtitle: String,
-    onClick: () -> Unit
-) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
-        Column(Modifier.weight(1f).padding(start = 14.dp)) {
-            Text(folder.trimEnd('/').substringAfterLast('/').ifBlank { "内部存储" }, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (selected) Icon(Icons.Default.CheckCircle, "已选择", tint = MaterialTheme.colorScheme.primary)
-        else Icon(Icons.Default.RadioButtonUnchecked, null, tint = MaterialTheme.colorScheme.outline)
-    }
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+    )
 }
 
 private fun toggle(old: Set<Uri>, uri: Uri): Set<Uri> = if (old.contains(uri)) old - uri else old + uri
@@ -1433,19 +1108,104 @@ private fun Timeline(
         }
     }
 
-    var timelineData by remember(key) { mutableStateOf(TimelineData()) }
-    LaunchedEffect(media, level, columns, showSourceAlbum, albumAliases, nowMs) {
-        val mediaSnapshot = media
-        val aliasesSnapshot = albumAliases
-        val nowSnapshot = nowMs
-        timelineData = withContext(Dispatchers.Default) {
-            buildTimelineData(mediaSnapshot, level, columns, showSourceAlbum, aliasesSnapshot, nowSnapshot)
+    val timelineItems = remember(media, level, columns, showSourceAlbum, albumAliases, nowMs) {
+        val result = mutableListOf<TimelineItem>()
+        if (media.isEmpty()) return@remember result
+        when (level) {
+            TimelineLevel.DAY -> {
+                val runs = mutableListOf<Triple<String, String, MutableList<MediaEntry>>>()
+                for (entry in media) {
+                    val day = dayKey(entry.time)
+                    val path = entry.relativePath
+                    val last = runs.lastOrNull()
+                    if (last != null && last.first == day && last.second == path) {
+                        last.third += entry
+                    } else {
+                        runs += Triple(day, path, mutableListOf(entry))
+                    }
+                }
+                runs.forEachIndexed { runIdx, (day, path, entries) ->
+                    val newestTime = entries.maxOfOrNull { it.time } ?: 0L
+                    val label = if (path.isNotBlank()) albumDisplayName(path, albumAliases) else null
+                    val headerKey = "h_${day}_${path}_$runIdx"
+                    result += TimelineItem.Header(
+                        key = headerKey,
+                        title = formatGroupTime(newestTime, nowMs),
+                        countLabel = formatGroupCount(entries),
+                        entries = entries,
+                        folderPath = if (showSourceAlbum && path.isNotBlank()) path else null,
+                        folderLabel = if (showSourceAlbum) label else null,
+                        railLabel = prettyDay(day)
+                    )
+                    entries.chunked(columns).forEach { row ->
+                        result += TimelineItem.PhotoRow(
+                            key = "r_${runIdx}_${row.first().uri}",
+                            items = row
+                        )
+                    }
+                }
+            }
+            TimelineLevel.MONTH -> {
+                val grouped = media.groupBy { monthKey(it.time) }.toSortedMap(compareByDescending { it })
+                grouped.forEach { (period, entries) ->
+                    val title = period.replace("-", "年") + "月"
+                    result += TimelineItem.Header(
+                        key = "hm_$period",
+                        title = title,
+                        countLabel = formatGroupCount(entries),
+                        entries = entries,
+                        folderPath = null,
+                        folderLabel = null,
+                        railLabel = title
+                    )
+                    entries.chunked(columns).forEach { row ->
+                        result += TimelineItem.PhotoRow(
+                            key = "rm_${period}_${row.first().uri}",
+                            items = row
+                        )
+                    }
+                }
+            }
+            TimelineLevel.YEAR -> {
+                val grouped = media.groupBy { yearKey(it.time) }.toSortedMap(compareByDescending { it })
+                grouped.forEach { (period, entries) ->
+                    val title = "${period}年"
+                    result += TimelineItem.Header(
+                        key = "hy_$period",
+                        title = title,
+                        countLabel = formatGroupCount(entries),
+                        entries = entries,
+                        folderPath = null,
+                        folderLabel = null,
+                        railLabel = title
+                    )
+                    entries.chunked(columns).forEach { row ->
+                        result += TimelineItem.PhotoRow(
+                            key = "ry_${period}_${row.first().uri}",
+                            items = row
+                        )
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    val headerIndices = remember(timelineItems) {
+        timelineItems.mapIndexedNotNull { idx, item ->
+            if (item is TimelineItem.Header) idx to item.railLabel else null
         }
     }
-    val timelineItems = timelineData.items
-    val headerIndices = timelineData.headerIndices
-    val orderedUris = timelineData.orderedUris
-    val uriOrderIndex = timelineData.uriOrderIndex
+    val orderedUris = remember(timelineItems) {
+        buildList {
+            timelineItems.forEach { item ->
+                if (item is TimelineItem.PhotoRow) item.items.forEach { add(it.uri) }
+            }
+        }
+    }
+    val uriOrderIndex = remember(orderedUris) {
+        orderedUris.withIndex().associate { it.value to it.index }
+    }
 
     val currentColumnsState = rememberUpdatedState(columns)
     val currentItemsState = rememberUpdatedState(timelineItems)
@@ -1661,13 +1421,6 @@ private fun Timeline(
                     },
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
-                if (timelineItems.isEmpty() && media.isNotEmpty()) {
-                    item {
-                        Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(32.dp))
-                        }
-                    }
-                }
                 items(
                     items = timelineItems,
                     key = { it.key },
@@ -1827,7 +1580,8 @@ private fun TimelineFastScrollbar(
 
     val canScroll by remember(totalItems) {
         derivedStateOf {
-            totalItems > 1 && listState.layoutInfo.totalItemsCount > listState.layoutInfo.visibleItemsInfo.size
+            val layout = listState.layoutInfo
+            totalItems > 1 && totalItems > layout.visibleItemsInfo.size
         }
     }
     if (!canScroll) return
@@ -1835,43 +1589,76 @@ private fun TimelineFastScrollbar(
     val scrollFraction by remember(totalItems) {
         derivedStateOf {
             val layout = listState.layoutInfo
-            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val maxIndex = (layout.totalItemsCount - 1).coerceAtLeast(1)
-            (listState.firstVisibleItemIndex.toFloat() / maxIndex).coerceIn(0f, 1f)
+            val visibleCount = layout.visibleItemsInfo.size.coerceAtLeast(1)
+            val scrollable = (totalItems - visibleCount).coerceAtLeast(1)
+            (listState.firstVisibleItemIndex.toFloat() / scrollable).coerceIn(0f, 1f)
         }
     }
 
     val thumbHeightDp = if (isDragging) 52.dp else 44.dp
     val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
-    val maxThumbTop = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
     val displayFraction = if (isDragging) dragFraction else scrollFraction
+    val maxThumbTop = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
     val thumbTopPx = (displayFraction * maxThumbTop).roundToInt()
+
     val currentTotalItems by rememberUpdatedState(totalItems)
     val currentHeaders by rememberUpdatedState(headerIndices)
 
     fun jumpToY(yPx: Float) {
-        if (trackHeightPx <= 0 || currentTotalItems <= 0) return
-        val fraction = ((yPx - thumbHeightPx / 2f) / maxThumbTop).coerceIn(0f, 1f)
-        dragFraction = fraction
-        val target = (fraction * (currentTotalItems - 1).coerceAtLeast(0))
-            .roundToInt().coerceIn(0, currentTotalItems - 1)
+        if (trackHeightPx <= 0) return
+        val frac = ((yPx - thumbHeightPx / 2f) / maxThumbTop).coerceIn(0f, 1f)
+        dragFraction = frac
+        val layout = listState.layoutInfo
+        val visibleCount = layout.visibleItemsInfo.size.coerceAtLeast(1)
+        val scrollable = (currentTotalItems - visibleCount).coerceAtLeast(1)
+        val target = (frac * scrollable).roundToInt().coerceIn(0, (currentTotalItems - 1).coerceAtLeast(0))
         onScrollTo(target)
         activeLabel = currentHeaders.lastOrNull { it.first <= target }?.second
             ?: currentHeaders.firstOrNull()?.second.orEmpty()
         showBubble = activeLabel.isNotBlank()
     }
 
-    // Keep this full-height hit area composed even while the visual scrollbar is hidden.
-    Box(modifier = modifier.fillMaxHeight()) {
-        Box(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .width(36.dp)
-                .onSizeChanged { trackHeightPx = it.height }
+    AnimatedVisibility(
+        visible = scrollbarVisible || isDragging,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = modifier.fillMaxHeight()
+    ) {
+        Box(Modifier.fillMaxHeight()) {
+            if (showBubble && activeLabel.isNotBlank()) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset {
+                            val bubbleOffset = (thumbTopPx + thumbHeightPx / 2f - with(density) { 18.dp.toPx() })
+                                .coerceIn(0f, (trackHeightPx - with(density) { 36.dp.toPx() }).coerceAtLeast(0f))
+                            IntOffset(x = -with(density) { 34.dp.toPx() }.roundToInt(), y = bubbleOffset.roundToInt())
+                        },
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.90f),
+                    shadowElevation = 3.dp
+                ) {
+                    Text(
+                        activeLabel,
+                        Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(28.dp)
+                    .onSizeChanged { trackHeightPx = it.height }
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
+                        isDragging = true
                         jumpToY(offset.y)
+                        isDragging = false
                         hideBubbleTick++
                     }
                 }
@@ -1896,70 +1683,36 @@ private fun TimelineFastScrollbar(
                     )
                 }
         ) {
-            AnimatedVisibility(
-                visible = scrollbarVisible || isDragging,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Box(Modifier.fillMaxSize()) {
-                    Box(
-                        Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 5.dp, top = 4.dp, bottom = 4.dp)
-                            .fillMaxHeight()
-                            .width(if (isDragging) 3.dp else 2.dp)
-                            .clip(CircleShape)
-                            .background(
-                                MaterialTheme.colorScheme.onSurface.copy(
-                                    alpha = if (isDragging) 0.16f else 0.08f
-                                )
-                            )
+            // Subtle full-height vertical track along the right edge
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 5.dp, top = 4.dp, bottom = 4.dp)
+                    .fillMaxHeight()
+                    .width(if (isDragging) 3.dp else 2.dp)
+                    .clip(CircleShape)
+                    .background(
+                        MaterialTheme.colorScheme.onSurface.copy(
+                            alpha = if (isDragging) 0.16f else 0.08f
+                        )
                     )
-                    Box(
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .offset { IntOffset(x = 0, y = thumbTopPx) }
-                            .padding(end = if (isDragging) 3.dp else 4.dp)
-                            .width(if (isDragging) 7.dp else 4.dp)
-                            .height(thumbHeightDp)
-                            .clip(CircleShape)
-                            .background(
-                                if (isDragging) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f)
-                            )
+            )
+            // Draggable full-range thumb pill
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .offset { IntOffset(x = 0, y = thumbTopPx) }
+                    .padding(end = if (isDragging) 3.dp else 4.dp)
+                    .width(if (isDragging) 7.dp else 4.dp)
+                    .height(thumbHeightDp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isDragging) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f)
                     )
-                }
-            }
-
-            AnimatedVisibility(
-                visible = showBubble && activeLabel.isNotBlank() && (scrollbarVisible || isDragging),
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset {
-                            val bubbleHeight = with(density) { 36.dp.toPx() }
-                            val y = (thumbTopPx + thumbHeightPx / 2f - bubbleHeight / 2f)
-                                .coerceIn(0f, (trackHeightPx - bubbleHeight).coerceAtLeast(0f))
-                            IntOffset(x = -with(density) { 42.dp.toPx() }.roundToInt(), y = y.roundToInt())
-                        },
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
-                    shadowElevation = 3.dp
-                ) {
-                    Text(
-                        activeLabel,
-                        Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                        color = MaterialTheme.colorScheme.inverseOnSurface,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1
-                    )
-                }
-            }
+            )
         }
+    }
     }
 }
 

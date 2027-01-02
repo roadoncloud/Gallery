@@ -13,8 +13,8 @@ android {
         applicationId = "com.roadoncloud.gallery"
         minSdk = 29
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.4.0"
+        versionCode = 16
+        versionName = "1.4.2"
     }
 
     buildTypes {

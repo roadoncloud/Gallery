@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -444,6 +445,10 @@ private fun buildTimelineData(
 private fun GalleryApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val pageStateHolder = rememberSaveableStateHolder()
+    val timelineCache = remember { LinkedHashMap<String, TimelineData>(8, 0.75f, true) }
+    val albumIndexCache = remember { LinkedHashMap<String, AlbumPageIndex>(4, 0.75f, true) }
+    var mediaRevision by remember { mutableLongStateOf(0L) }
     val galleryDatabase = remember { GalleryDatabase.get(context) }
     val mediaIndexDao = remember { galleryDatabase.mediaIndexDao() }
     val settings by context.gallerySettings.data.collectAsState(initial = null as Preferences?)
@@ -502,7 +507,9 @@ private fun GalleryApp() {
             special = runCatching {
                 SpecialAlbum.valueOf(stored[GallerySettingKeys.activeSpecial] ?: SpecialAlbum.ALL.name)
             }.getOrDefault(SpecialAlbum.ALL)
-            showAllPhotosFromAlbums = stored[GallerySettingKeys.showAllPhotosFromAlbums] ?: false
+            // Do not restore the expensive all-photos subpage after process death.
+            // Keep the primary tab usable even when a previous full-library build was interrupted.
+            showAllPhotosFromAlbums = false
             routeRestored = true
         }
     }
@@ -513,7 +520,8 @@ private fun GalleryApp() {
             if (albumPath == null) stored.remove(GallerySettingKeys.activeAlbumPath)
             else stored[GallerySettingKeys.activeAlbumPath] = albumPath!!
             stored[GallerySettingKeys.activeSpecial] = special.name
-            stored[GallerySettingKeys.showAllPhotosFromAlbums] = showAllPhotosFromAlbums
+            // This route is transient; restoring it can hide the tab bar after a slow or interrupted load.
+            stored.remove(GallerySettingKeys.showAllPhotosFromAlbums)
         }
     }
     fun refresh() {
@@ -537,6 +545,9 @@ private fun GalleryApp() {
                         }.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
                     }
                     media = cachedSnapshot
+                    timelineCache.clear()
+                    albumIndexCache.clear()
+                    mediaRevision++
                     hasLoadedMedia = true
                 }
                 if (!isColdStart) delay(120L)
@@ -549,6 +560,9 @@ private fun GalleryApp() {
                     scanMedia(context, cachedByUri = cachedByUri)
                 }
                 media = mainResult.entries
+                timelineCache.clear()
+                albumIndexCache.clear()
+                mediaRevision++
                 hasLoadedMedia = true
 
                 if (mainResult.imagesComplete || mainResult.videosComplete) withContext(Dispatchers.IO) {
@@ -860,6 +874,15 @@ private fun GalleryApp() {
                 }
             }
         ) { padding ->
+            val pageStateKey = when {
+                !permission -> "permission"
+                special == SpecialAlbum.TRASH -> "special:trash"
+                albumPath != null -> "folder:$albumPath"
+                special != SpecialAlbum.ALL -> "special:${special.name}"
+                tab == 1 && !showAllPhotosFromAlbums -> "albums"
+                else -> "timeline:all"
+            }
+            pageStateHolder.SaveableStateProvider(pageStateKey) {
             when {
                 !permission -> Column(Modifier.fillMaxSize().padding(padding).padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Default.PhotoLibrary, null, Modifier.size(56.dp))
@@ -876,6 +899,8 @@ private fun GalleryApp() {
                     selectionMode = selectionMode,
                     showSourceAlbum = albumPath == null,
                     albumAliases = albumAliases,
+                    timelineCache = timelineCache,
+                    mediaRevision = mediaRevision,
                     onSelect = { selected = toggle(selected, it.uri) },
                     onSetSelected = { selected = it },
                     onToggleGroup = { group ->
@@ -908,7 +933,9 @@ private fun GalleryApp() {
                         albumPath = null
                         albumOpenedFromAllPhotos = false
                         special = chosen
-                        showAllPhotosFromAlbums = chosen == SpecialAlbum.ALL
+                        // All photos is the primary tab, so keep navigation available while it loads.
+                        showAllPhotosFromAlbums = false
+                        if (chosen == SpecialAlbum.ALL) tab = 0
                     },
                     grid = albumGrid, onGrid = { albumGrid = it; scope.launch { context.gallerySettings.edit { p -> p[GallerySettingKeys.albumGrid] = it } } },
                     listMode = albumListMode, onListMode = { albumListMode = it; scope.launch { context.gallerySettings.edit { p -> p[GallerySettingKeys.albumList] = it } } },
@@ -936,8 +963,11 @@ private fun GalleryApp() {
                                 prefs[GallerySettingKeys.recentMoveTargets] = recentMoveTargets.joinToString("\n")
                             }
                         }
-                    }
+                    },
+                    albumIndexCache = albumIndexCache,
+                    mediaRevision = mediaRevision
                 )
+            }
             }
         }
     }
@@ -1386,6 +1416,8 @@ private fun Timeline(
     selectionMode: Boolean,
     showSourceAlbum: Boolean,
     albumAliases: Map<String, String>,
+    timelineCache: MutableMap<String, TimelineData>,
+    mediaRevision: Long,
     onSelect: (MediaEntry) -> Unit,
     onSetSelected: (Set<Uri>) -> Unit,
     onToggleGroup: (List<MediaEntry>) -> Unit,
@@ -1434,12 +1466,23 @@ private fun Timeline(
     }
 
     var timelineData by remember(key) { mutableStateOf(TimelineData()) }
-    LaunchedEffect(media, level, columns, showSourceAlbum, albumAliases, nowMs) {
-        val mediaSnapshot = media
-        val aliasesSnapshot = albumAliases
-        val nowSnapshot = nowMs
-        timelineData = withContext(Dispatchers.Default) {
-            buildTimelineData(mediaSnapshot, level, columns, showSourceAlbum, aliasesSnapshot, nowSnapshot)
+    val timelineCacheKey = remember(mediaRevision, key, level, columns, showSourceAlbum, albumAliases, nowMs) {
+        "${mediaRevision}|${key}|${level.name}|${columns}|${showSourceAlbum}|${albumAliases.hashCode()}|${dayKey(nowMs)}"
+    }
+    LaunchedEffect(timelineCacheKey) {
+        val cached = timelineCache[timelineCacheKey]
+        if (cached != null) {
+            timelineData = cached
+        } else {
+            val built = withContext(Dispatchers.Default) {
+                buildTimelineData(media, level, columns, showSourceAlbum, albumAliases, nowMs)
+            }
+            timelineCache[timelineCacheKey] = built
+            while (timelineCache.size > 4) {
+                val oldestKey = timelineCache.keys.firstOrNull() ?: break
+                timelineCache.remove(oldestKey)
+            }
+            timelineData = built
         }
     }
     val timelineItems = timelineData.items
@@ -2090,6 +2133,14 @@ private fun formatDuration(ms: Long): String {
     return "%d:%02d".format(sec / 60, sec % 60)
 }
 
+private typealias AlbumListEntry = Triple<String, String, List<MediaEntry>>
+
+private class AlbumPageIndex(
+    val albums: List<AlbumListEntry> = emptyList(),
+    val pinned: List<AlbumListEntry> = emptyList(),
+    val normal: List<AlbumListEntry> = emptyList()
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AlbumsPage(
@@ -2099,7 +2150,8 @@ private fun AlbumsPage(
     listMode: Boolean, onListMode: (Boolean) -> Unit, sort: String, onSort: (String) -> Unit,
     onTheme: (String) -> Unit,
     protectedPaths: Set<String>, onProtectionChange: (String, Boolean) -> Unit,
-    onFolderChanged: () -> Unit, onFolderRenamed: (String, String) -> Unit
+    onFolderChanged: () -> Unit, onFolderRenamed: (String, String) -> Unit,
+    albumIndexCache: MutableMap<String, AlbumPageIndex>, mediaRevision: Long
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2282,24 +2334,58 @@ private fun AlbumsPage(
             }
         }
     }
-    val albums = remember(media, aliases) {
-        media.groupBy { it.relativePath }.map { (path, entries) ->
-            Triple(path, aliases[path] ?: path.trimEnd('/').substringAfterLast('/').ifBlank { "根目录" }, entries)
+    val albumIndexCacheKey = remember(mediaRevision, aliases, search, sort, manualOrder, pinned) {
+        val aliasKey = aliases.entries.sortedBy { it.key }.joinToString("\u0001") { "${it.key}\u0000${it.value}" }
+        "${mediaRevision}|${search}|${sort}|${aliasKey}|${manualOrder.joinToString("\u0001")}|${pinned.sorted().joinToString("\u0001")}"
+    }
+    var albumPageIndex by remember(albumIndexCacheKey) {
+        mutableStateOf(albumIndexCache[albumIndexCacheKey] ?: AlbumPageIndex())
+    }
+    var albumIndexLoading by remember { mutableStateOf(false) }
+    LaunchedEffect(albumIndexCacheKey) {
+        val cached = albumIndexCache[albumIndexCacheKey]
+        if (cached != null) {
+            albumPageIndex = cached
+            albumIndexLoading = false
+        } else {
+            albumIndexLoading = true
+            val result = withContext(Dispatchers.Default) {
+                val allAlbums = media.groupBy { it.relativePath }.map { (path, entries) ->
+                    Triple(path, aliases[path] ?: path.trimEnd('/').substringAfterLast('/').ifBlank { "根目录" }, entries)
+                }
+                val filteredAlbums = allAlbums.filter { album ->
+                    album.first.contains(search, true) ||
+                        album.second.contains(search, true) ||
+                        album.third.any { item -> item.name.contains(search, true) }
+                }
+                val orderedAlbums = when (sort) {
+                    "count_desc" -> filteredAlbums.sortedByDescending { it.third.size }
+                    "count_asc" -> filteredAlbums.sortedBy { it.third.size }
+                    "name_asc" -> filteredAlbums.sortedBy { it.second.lowercase(Locale.ROOT) }
+                    "name_desc" -> filteredAlbums.sortedByDescending { it.second.lowercase(Locale.ROOT) }
+                    else -> {
+                        val ranks = manualOrder.withIndex().associate { it.value to it.index }
+                        filteredAlbums.sortedBy { ranks[it.first] ?: Int.MAX_VALUE }
+                    }
+                }
+                AlbumPageIndex(
+                    albums = allAlbums,
+                    pinned = orderedAlbums.filter { it.first in pinned },
+                    normal = orderedAlbums.filterNot { it.first in pinned }
+                )
+            }
+            albumIndexCache[albumIndexCacheKey] = result
+            while (albumIndexCache.size > 3) {
+                val oldestKey = albumIndexCache.keys.firstOrNull() ?: break
+                albumIndexCache.remove(oldestKey)
+            }
+            albumPageIndex = result
+            albumIndexLoading = false
         }
     }
-    val filtered = albums.filter { it.first.contains(search, true) || it.second.contains(search, true) || it.third.any { item -> item.name.contains(search, true) } }
-    val ordered = when (sort) {
-        "count_desc" -> filtered.sortedByDescending { it.third.size }
-        "count_asc" -> filtered.sortedBy { it.third.size }
-        "name_asc" -> filtered.sortedBy { it.second.lowercase(Locale.ROOT) }
-        "name_desc" -> filtered.sortedByDescending { it.second.lowercase(Locale.ROOT) }
-        else -> {
-            val ranks = manualOrder.withIndex().associate { it.value to it.index }
-            filtered.sortedBy { ranks[it.first] ?: Int.MAX_VALUE }
-        }
-    }
-    val top = ordered.filter { pinned.contains(it.first) }
-    val normal = ordered.filterNot { pinned.contains(it.first) }
+    val albums = albumPageIndex.albums
+    val top = albumPageIndex.pinned
+    val normal = albumPageIndex.normal
     Column(modifier.fillMaxSize()) {
         OutlinedTextField(search, onSearch, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), placeholder = { Text("搜索相册、文件夹或文件名") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, shape = RoundedCornerShape(28.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2310,6 +2396,16 @@ private fun AlbumsPage(
             IconButton(onClick = { onListMode(!listMode) }) { Icon(if (listMode) Icons.Default.GridView else Icons.Default.ViewList, "切换布局") }
         }
         LazyColumn(contentPadding = PaddingValues(bottom = 18.dp)) {
+            if (albumIndexLoading && media.isNotEmpty()) {
+                item(key = "album_index_loading") {
+                    Box(
+                        Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(24.dp))
+                    }
+                }
+            }
             if (filteredCustomFolders.isNotEmpty()) {
                 item { Text("自建文件夹", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp), fontWeight = FontWeight.SemiBold) }
                 items(filteredCustomFolders, key = { "custom_" + it.documentUri }) { folder ->

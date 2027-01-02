@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -444,6 +445,9 @@ private fun buildTimelineData(
 private fun GalleryApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val pageStateHolder = rememberSaveableStateHolder()
+    val timelineCache = remember { LinkedHashMap<String, TimelineData>(8, 0.75f, true) }
+    var mediaRevision by remember { mutableLongStateOf(0L) }
     val galleryDatabase = remember { GalleryDatabase.get(context) }
     val mediaIndexDao = remember { galleryDatabase.mediaIndexDao() }
     val settings by context.gallerySettings.data.collectAsState(initial = null as Preferences?)
@@ -540,6 +544,7 @@ private fun GalleryApp() {
                         }.sortedWith(compareByDescending<MediaEntry> { it.time }.thenBy { naturalKey(it.name) }.thenBy { it.fullPath })
                     }
                     media = cachedSnapshot
+                    mediaRevision++
                     hasLoadedMedia = true
                 }
                 if (!isColdStart) delay(120L)
@@ -552,6 +557,7 @@ private fun GalleryApp() {
                     scanMedia(context, cachedByUri = cachedByUri)
                 }
                 media = mainResult.entries
+                mediaRevision++
                 hasLoadedMedia = true
 
                 if (mainResult.imagesComplete || mainResult.videosComplete) withContext(Dispatchers.IO) {
@@ -863,6 +869,15 @@ private fun GalleryApp() {
                 }
             }
         ) { padding ->
+            val pageStateKey = when {
+                !permission -> "permission"
+                special == SpecialAlbum.TRASH -> "special:trash"
+                albumPath != null -> "folder:$albumPath"
+                special != SpecialAlbum.ALL -> "special:${special.name}"
+                tab == 1 && !showAllPhotosFromAlbums -> "albums"
+                else -> "timeline:all"
+            }
+            pageStateHolder.SaveableStateProvider(pageStateKey) {
             when {
                 !permission -> Column(Modifier.fillMaxSize().padding(padding).padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Default.PhotoLibrary, null, Modifier.size(56.dp))
@@ -879,6 +894,8 @@ private fun GalleryApp() {
                     selectionMode = selectionMode,
                     showSourceAlbum = albumPath == null,
                     albumAliases = albumAliases,
+                    timelineCache = timelineCache,
+                    mediaRevision = mediaRevision,
                     onSelect = { selected = toggle(selected, it.uri) },
                     onSetSelected = { selected = it },
                     onToggleGroup = { group ->
@@ -943,6 +960,7 @@ private fun GalleryApp() {
                         }
                     }
                 )
+            }
             }
         }
     }
@@ -1391,6 +1409,8 @@ private fun Timeline(
     selectionMode: Boolean,
     showSourceAlbum: Boolean,
     albumAliases: Map<String, String>,
+    timelineCache: MutableMap<String, TimelineData>,
+    mediaRevision: Long,
     onSelect: (MediaEntry) -> Unit,
     onSetSelected: (Set<Uri>) -> Unit,
     onToggleGroup: (List<MediaEntry>) -> Unit,
@@ -1439,12 +1459,23 @@ private fun Timeline(
     }
 
     var timelineData by remember(key) { mutableStateOf(TimelineData()) }
-    LaunchedEffect(media, level, columns, showSourceAlbum, albumAliases, nowMs) {
-        val mediaSnapshot = media
-        val aliasesSnapshot = albumAliases
-        val nowSnapshot = nowMs
-        timelineData = withContext(Dispatchers.Default) {
-            buildTimelineData(mediaSnapshot, level, columns, showSourceAlbum, aliasesSnapshot, nowSnapshot)
+    val timelineCacheKey = remember(mediaRevision, key, level, columns, showSourceAlbum, albumAliases, nowMs) {
+        "${mediaRevision}|${key}|${level.name}|${columns}|${showSourceAlbum}|${albumAliases.hashCode()}|${nowMs}"
+    }
+    LaunchedEffect(timelineCacheKey) {
+        val cached = timelineCache[timelineCacheKey]
+        if (cached != null) {
+            timelineData = cached
+        } else {
+            val built = withContext(Dispatchers.Default) {
+                buildTimelineData(media, level, columns, showSourceAlbum, albumAliases, nowMs)
+            }
+            timelineCache[timelineCacheKey] = built
+            while (timelineCache.size > 4) {
+                val oldestKey = timelineCache.keys.firstOrNull() ?: break
+                timelineCache.remove(oldestKey)
+            }
+            timelineData = built
         }
     }
     val timelineItems = timelineData.items
